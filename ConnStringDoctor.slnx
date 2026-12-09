@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/benchmarks/">
+    <Project Path="benchmarks/ConnStringDoctor.Benchmarks/ConnStringDoctor.Benchmarks.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/conn-string-doctor.tests.csproj" />
+  </Folder>
+  <Project Path="conn-string-doctor.csproj" />
+</Solution>

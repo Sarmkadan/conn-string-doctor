@@ -26,5 +26,6 @@
          main library/CLI assembly. -->
     <Compile Remove="tests/**/*.cs" />
     <Compile Remove="build/**/*.cs" />
+    <Compile Remove="benchmarks/**/*.cs" />
   </ItemGroup>
 </Project>
