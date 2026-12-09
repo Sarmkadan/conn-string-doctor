@@ -11,6 +11,25 @@ namespace ConnStringDoctor;
 /// Diagnostic check that detects deprecated/obsolete keywords in connection strings.
 /// Reports deprecated keywords with suggested replacements based on the database provider.
 /// </summary>
+/// <remarks>
+/// <para>Detects keywords that are deprecated for the detected provider:</para>
+/// <list type="bullet">
+/// <item><description>SQL Server: <c>Asynchronous Processing</c>, <c>Connection Reset</c>, <c>Network Library</c>, <c>Persist Security Info</c>, <c>Packet Size</c>.</description></item>
+/// <item><description>PostgreSQL: <c>Protocol</c>.</description></item>
+/// <item><description>MySQL: <c>Compress</c>, <c>Use Compression</c>.</description></item>
+/// <item><description>SQLite: none. Unknown providers are not checked.</description></item>
+/// </list>
+/// <para>Severity: each deprecated keyword is reported as a <see cref="Severity.Warning"/>. The message includes a suggested replacement.</para>
+/// <example>SQL Server <c>Network Library</c> (warning):
+/// <code>Server=localhost;Database=app;Network Library=dbmssocn</code>
+/// </example>
+/// <example>PostgreSQL <c>Protocol</c> (warning):
+/// <code>Server=localhost;Port=5432;Database=app;Protocol=3.0</code>
+/// </example>
+/// <example>MySQL <c>Compress</c> (warning):
+/// <code>Server=localhost;Port=3306;Database=app;Compress=true</code>
+/// </example>
+/// </remarks>
 internal sealed class DeprecatedKeywordCheck : IDiagnosticCheck
 {
     /// <inheritdoc />

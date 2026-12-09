@@ -12,6 +12,21 @@ namespace ConnStringDoctor;
 /// Diagnostic check that detects duplicate keys (case-insensitive) in connection string properties.
 /// Reports which value wins when the same key appears multiple times.
 /// </summary>
+/// <remarks>
+/// <para>
+/// Detects a key (compared case-insensitively) that appears more than once and reports the values in order.
+/// The last value is the one most parsers use.
+/// </para>
+/// <para>
+/// Limitation: <see cref="ConnectionStringParser"/> stores properties in a case-insensitive dictionary, so a
+/// later duplicate overwrites the earlier one before this check runs. For strings parsed by the library, this
+/// check currently reports nothing. The example below shows the intended trigger.
+/// </para>
+/// <para>Severity: each duplicated key is reported as a <see cref="Severity.Warning"/>.</para>
+/// <example>Pooling set twice, with the last value winning (warning, intended trigger):
+/// <code>Server=localhost;Database=app;Pooling=true;Pooling=false</code>
+/// </example>
+/// </remarks>
 internal sealed class DuplicateKeyCheck : IDiagnosticCheck
 {
     /// <inheritdoc />

@@ -11,6 +11,29 @@ namespace ConnStringDoctor;
 /// Diagnostic check that validates timeout values in a connection string.
 /// Flags Connect Timeout/Command Timeout values that are 0 (infinite), negative, or over 300s.
 /// </summary>
+/// <remarks>
+/// <para>
+/// Applies to Connect Timeout (also <c>Connection Timeout</c> or <c>Timeout</c>) and to Command Timeout
+/// (also <c>CommandTimeout</c>). A missing or non-numeric value produces no finding.
+/// </para>
+/// <para>Severity:</para>
+/// <list type="bullet">
+/// <item><description>Negative or 0 (0 means infinite): <see cref="Severity.Error"/>.</description></item>
+/// <item><description>Above 300 seconds: <see cref="Severity.Warning"/>.</description></item>
+/// </list>
+/// <example>Connect Timeout of 0, meaning infinite (error):
+/// <code>Server=localhost;Database=app;Connect Timeout=0</code>
+/// </example>
+/// <example>Connect Timeout negative (error):
+/// <code>Server=localhost;Database=app;Connect Timeout=-5</code>
+/// </example>
+/// <example>Connect Timeout above 300 seconds (warning):
+/// <code>Server=localhost;Database=app;Connect Timeout=600</code>
+/// </example>
+/// <example>Command Timeout of 0, meaning infinite (error):
+/// <code>Server=localhost;Database=app;Command Timeout=0</code>
+/// </example>
+/// </remarks>
 internal sealed class TimeoutSanityCheck : IDiagnosticCheck
 {
     /// <inheritdoc />

@@ -10,6 +10,24 @@ namespace ConnStringDoctor;
 /// <summary>
 /// Diagnostic check that validates timeout related settings in a connection string.
 /// </summary>
+/// <remarks>
+/// <para>Detects:</para>
+/// <list type="bullet">
+/// <item><description>A missing Connect Timeout (also matched as <c>Connection Timeout</c> or <c>Timeout</c>). The provider default of 15 seconds then applies.</description></item>
+/// <item><description>A Connect Timeout greater than 60 seconds, which can hide network problems.</description></item>
+/// <item><description>A Command Timeout (also <c>CommandTimeout</c>) of 0, which means infinite.</description></item>
+/// </list>
+/// <para>Severity: every finding is a <see cref="Severity.Warning"/>. This check never reports an error.</para>
+/// <example>Connect Timeout not specified (warning):
+/// <code>Server=localhost;Database=app;</code>
+/// </example>
+/// <example>Connect Timeout above 60 seconds (warning):
+/// <code>Server=localhost;Database=app;Connect Timeout=120</code>
+/// </example>
+/// <example>Command Timeout of 0, meaning infinite (warning):
+/// <code>Server=localhost;Database=app;Connect Timeout=15;Command Timeout=0</code>
+/// </example>
+/// </remarks>
 internal sealed class TimeoutConfigCheck : IDiagnosticCheck
 {
     /// <summary>

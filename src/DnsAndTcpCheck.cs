@@ -11,6 +11,32 @@ namespace ConnStringDoctor;
 /// <summary>
 /// Diagnostic check that verifies DNS resolution and TCP reachability of the host.
 /// </summary>
+/// <remarks>
+/// <para>
+/// Performs network I/O: it resolves <c>Server</c> and opens a TCP connection to the server and port.
+/// The check is skipped for SQLite, which is file based.
+/// </para>
+/// <para>Detects:</para>
+/// <list type="bullet">
+/// <item><description>No Server/host in the connection string.</description></item>
+/// <item><description>A DNS lookup that fails or returns no addresses.</description></item>
+/// <item><description>A TCP connect that is refused, unreachable, or exceeds the connect timeout (default 5 seconds).</description></item>
+/// <item><description>A DNS lookup slower than 1 second.</description></item>
+/// </list>
+/// <para>
+/// Severity: a missing host, DNS failure, or TCP failure is an <see cref="Severity.Error"/>.
+/// A slow DNS lookup is a <see cref="Severity.Warning"/>.
+/// </para>
+/// <example>DNS failure (error):
+/// <code>Server=nonexistent.invalid;Database=app</code>
+/// </example>
+/// <example>TCP connection refused on a closed port (error):
+/// <code>Server=localhost;Port=1;Database=app</code>
+/// </example>
+/// <example>Server missing (error):
+/// <code>Database=app</code>
+/// </example>
+/// </remarks>
 internal sealed class DnsAndTcpCheck : IDiagnosticCheck
 {
     private readonly TimeSpan _connectTimeout;
@@ -27,10 +53,9 @@ internal sealed class DnsAndTcpCheck : IDiagnosticCheck
     /// <summary>Gets the name of the diagnostic check.</summary>
     public string Name => "Reachability";
 
-        /// <summary>Gets the description of the diagnostic check.</summary>
-        public string Description => "Verifies DNS resolution and TCP reachability of the host";
+    /// <summary>Gets the description of the diagnostic check.</summary>
+    public string Description => "Verifies DNS resolution and TCP reachability of the host";
 
-    /// <inheritdoc />
     /// <inheritdoc />
     public async Task<DiagnosticResult> RunAsync(ConnectionStringInfo info, CancellationToken ct)
     {

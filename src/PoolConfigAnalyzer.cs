@@ -11,6 +11,30 @@ namespace ConnStringDoctor;
 /// Public analyzer for connection string pooling configuration that provides rule-based diagnostics
 /// with actionable warnings, suggested fixes, and unique rule IDs.
 /// </summary>
+/// <remarks>
+/// <para>Rules, each reported with its ID in the message:</para>
+/// <list type="bullet">
+/// <item><description><b>POOL-001</b> (warning): Pooling is disabled with <c>Pooling=false</c> or <c>Pooling=0</c>.
+/// If no <c>PoolingJustification</c>, <c>Justification</c>, or <c>Reason</c> key is present, a second POOL-001 warning
+/// is also reported for the missing justification, so the result has two warnings.</description></item>
+/// <item><description><b>POOL-002</b> (error): Min Pool Size is greater than Max Pool Size.</description></item>
+/// <item><description><b>POOL-003</b> (warning): Connection Lifetime is less than Connect Timeout.</description></item>
+/// <item><description><b>POOL-004</b> (warning): Max Pool Size is 100, either set explicitly or left at the default, and
+/// Connect Timeout is below 10 seconds, so pool exhaustion can look like a timeout.</description></item>
+/// </list>
+/// <example>POOL-001, pooling disabled (two warnings, one for disabled pooling and one for the missing justification):
+/// <code>Server=localhost;Database=app;Pooling=false</code>
+/// </example>
+/// <example>POOL-002, Min Pool Size above Max Pool Size (error):
+/// <code>Server=localhost;Database=app;Min Pool Size=50;Max Pool Size=10</code>
+/// </example>
+/// <example>POOL-003, Connection Lifetime below Connect Timeout (warning):
+/// <code>Server=localhost;Database=app;Connect Timeout=30;Connection Lifetime=10</code>
+/// </example>
+/// <example>POOL-004, default Max Pool Size with a very low Connect Timeout (warning):
+/// <code>Server=localhost;Database=app;Connect Timeout=5</code>
+/// </example>
+/// </remarks>
 public sealed class PoolConfigAnalyzer : IDiagnosticCheck
 {
     private const int DefaultMinPoolSize = 0; // Providers default to no pre-created pooled connections.

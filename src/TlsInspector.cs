@@ -12,6 +12,32 @@ namespace ConnStringDoctor;
 /// <summary>
 /// Diagnostic check that inspects TLS handshake and certificate validation for database connections.
 /// </summary>
+/// <remarks>
+/// <para>
+/// Performs network I/O: it opens a TCP connection to <c>Server</c>, then runs a TLS 1.2/1.3 handshake.
+/// The port is <c>Port</c> if given, otherwise the provider default (SQL Server 1433, PostgreSQL 5432, MySQL 3306).
+/// Certificate revocation is not checked. The check is skipped for SQLite (reported as Info).
+/// </para>
+/// <para>Detects:</para>
+/// <list type="bullet">
+/// <item><description><c>Encrypt=false</c>, so TLS inspection is skipped (warning).</description></item>
+/// <item><description>No Server, or no port with no provider default (error).</description></item>
+/// <item><description>A TCP connection failure, a TLS handshake timeout (default 10 seconds), or an authentication failure (error).</description></item>
+/// <item><description>A certificate that is expired or not yet valid (error).</description></item>
+/// <item><description>A certificate that expires within 30 days, a hostname mismatch, an incomplete chain, or a validation policy error (warning).</description></item>
+/// <item><description>A NULL cipher suite (warning).</description></item>
+/// </list>
+/// <para>Severity: connection, handshake, and expired-certificate problems are <see cref="Severity.Error"/>. Configuration and certificate-quality findings are <see cref="Severity.Warning"/>.</para>
+/// <example>Encryption explicitly disabled (warning, no network I/O):
+/// <code>Server=sql01.example.com;Database=app;Encrypt=false</code>
+/// </example>
+/// <example>Server presents an expired certificate (error). <c>expired.badssl.com</c> is a public test host:
+/// <code>Server=expired.badssl.com;Port=443;Database=app</code>
+/// </example>
+/// <example>Nothing listens on the port, so the TCP connection is refused (error):
+/// <code>Server=localhost;Port=1;Database=app</code>
+/// </example>
+/// </remarks>
 internal sealed class TlsInspector : IDiagnosticCheck
 {
     private readonly TimeSpan _connectTimeout;

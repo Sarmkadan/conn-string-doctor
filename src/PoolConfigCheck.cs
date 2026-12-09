@@ -10,6 +10,31 @@ namespace ConnStringDoctor;
 /// <summary>
 /// Diagnostic check that validates pooling related settings in a connection string.
 /// </summary>
+/// <remarks>
+/// <para>
+/// Not registered in the CLI check list (<c>Program.cs</c>). The CLI runs <see cref="PoolConfigAnalyzer"/>
+/// for pooling diagnostics, so <c>diagnose</c> does not show the findings below. This check is used directly
+/// and in tests.
+/// </para>
+/// <para>Detects:</para>
+/// <list type="bullet">
+/// <item><description><c>Pooling=false</c> or <c>Pooling=0</c> (warning).</description></item>
+/// <item><description>Max Pool Size at or below 0 (error), above 500 (warning), or above 4096 (warning, "absurdly high").</description></item>
+/// <item><description>Min Pool Size below 0 (error) or above 4096 (warning).</description></item>
+/// <item><description>Min Pool Size greater than Max Pool Size (error).</description></item>
+/// <item><description>A missing Max Pool Size (warning, default 100), a missing Connect Timeout (warning), or a Connect Timeout above 30 seconds (warning).</description></item>
+/// </list>
+/// <para>Severity: Error for invalid values (Max or Min out of range, Min greater than Max). Warning for everything else.</para>
+/// <example>Max Pool Size of 0 (error):
+/// <code>Server=localhost;Database=app;Max Pool Size=0</code>
+/// </example>
+/// <example>Min Pool Size greater than Max Pool Size (error):
+/// <code>Server=localhost;Database=app;Min Pool Size=50;Max Pool Size=10</code>
+/// </example>
+/// <example>Max Pool Size above 500 (warning):
+/// <code>Server=localhost;Database=app;Max Pool Size=800;Connect Timeout=30</code>
+/// </example>
+/// </remarks>
 internal sealed class PoolConfigCheck : IDiagnosticCheck
 {
     /// <summary>

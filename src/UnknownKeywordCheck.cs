@@ -10,6 +10,18 @@ namespace ConnStringDoctor;
 /// Diagnostic check that detects unknown keywords in connection strings and suggests
 /// the closest known keyword using Levenshtein distance.
 /// </summary>
+/// <remarks>
+/// <para>
+/// Compares each key that is not a known keyword for the detected provider (case-insensitive, trimmed) against
+/// that provider's keyword list. A key is reported only when its Levenshtein distance to the closest known keyword
+/// is 3 or less. Keys with no close match are ignored without a finding. Nothing is checked when the provider is
+/// unknown.
+/// </para>
+/// <para>Severity: each reported key is a <see cref="Severity.Warning"/> that names the suggested replacement.</para>
+/// <example>Misspelled <c>Connect Timeout</c> (warning, suggests <c>connect timeout</c>, distance 1):
+/// <code>Server=localhost;Port=1433;Database=app;Connect Timout=30</code>
+/// </example>
+/// </remarks>
 internal sealed class UnknownKeywordCheck : IDiagnosticCheck
 {
     /// <inheritdoc />
