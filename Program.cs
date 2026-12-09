@@ -333,15 +333,21 @@ static int RunSelftest()
 
     // Test ConnectionStringParser
     Console.WriteLine("Testing ConnectionStringParser...");
-    passed += RunParserTests();
+    var (parserPassed, parserFailed) = RunParserTests();
+    passed += parserPassed;
+    failed += parserFailed;
 
     // Test ConnectionStringRedactor
     Console.WriteLine("\nTesting ConnectionStringRedactor...");
-    passed += RunRedactorTests();
+    var (redactorPassed, redactorFailed) = RunRedactorTests();
+    passed += redactorPassed;
+    failed += redactorFailed;
 
     // Test ConnectionStringConverter
     Console.WriteLine("\nTesting ConnectionStringConverter...");
-    passed += RunConverterTests();
+    var (converterPassed, converterFailed) = RunConverterTests();
+    passed += converterPassed;
+    failed += converterFailed;
 
     Console.WriteLine();
     Console.WriteLine($"Results: {passed} passed, {failed} failed");
@@ -358,7 +364,7 @@ static int RunSelftest()
     }
 }
 
-static int RunParserTests(bool expectFailure = false)
+static (int passed, int failed) RunParserTests(bool expectFailure = false)
 {
     int passed = 0;
     int failed = 0;
@@ -476,10 +482,10 @@ static int RunParserTests(bool expectFailure = false)
         }
     });
 
-    return expectFailure ? failed : passed;
+    return (passed, failed);
 }
 
-static int RunRedactorTests(bool expectFailure = false)
+static (int passed, int failed) RunRedactorTests(bool expectFailure = false)
 {
     int passed = 0;
     int failed = 0;
@@ -598,10 +604,10 @@ static int RunRedactorTests(bool expectFailure = false)
                redacted.Contains("Password=***");
     });
 
-    return expectFailure ? failed : passed;
+    return (passed, failed);
 }
 
-static int RunConverterTests(bool expectFailure = false)
+static (int passed, int failed) RunConverterTests(bool expectFailure = false)
 {
     int passed = 0;
     int failed = 0;
@@ -763,5 +769,5 @@ static int RunConverterTests(bool expectFailure = false)
         }
     });
 
-    return expectFailure ? failed : passed;
+    return (passed, failed);
 }
