@@ -31,8 +31,7 @@ namespace ConnStringDoctor
         /// <summary>
         /// Initializes a new instance of the <see cref="FluentConnectionStringBuilder"/> class for the specified provider.
         /// </summary>
-        /// <param name="provider">The provider name; unrecognized providers produce a generic key=value string.</param>
-        /// <exception cref="ArgumentException"><paramref name="provider"/> is null, empty, or whitespace.</exception>
+        /// <param name="provider">The provider name, trimmed of surrounding whitespace; validated by <see cref="For(string)"/>.</param>
         private FluentConnectionStringBuilder(string provider)
         {
             _provider = provider.Trim();
@@ -217,7 +216,7 @@ namespace ConnStringDoctor
         /// Constructs the final connection string using the syntax appropriate for the configured database provider.
         /// </summary>
         /// <returns>The complete connection string ready for use with the specified provider.</returns>
-        /// <exception cref="InvalidOperationException">Thrown when building a SQLite connection string without a configured database path.</exception>
+        /// <exception cref="InvalidOperationException">Thrown when the provider is SQLite and no database path, timeout, or custom option is configured.</exception>
         public string Build()
         {
             var builder = new StringBuilder();
@@ -683,7 +682,7 @@ namespace ConnStringDoctor
 
         /// <summary>
         /// Gets or sets additional connection string parameters as key-value pairs.
-        /// These parameters are appended verbatim to the connection string.
+        /// These parameters are appended to the connection string; values are escaped when it is built.
         /// </summary>
         public Dictionary<string, string>? Options { get; set; }
     }
