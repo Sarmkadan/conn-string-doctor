@@ -90,14 +90,8 @@ diagnoseCommand.SetHandler(async (context) =>
             new TlsInspector()
         };
 
-        var results = new List<DiagnosticResult>();
-
-        // Run all checks
-        foreach (var check in checks)
-        {
-            var result = await check.RunAsync(parsed, CancellationToken.None);
-            results.Add(result);
-        }
+        // Run all checks (logger defaults to NullLogger, so no log output is produced here)
+        var results = await new DiagnosticRunner().RunAllAsync(checks, parsed, CancellationToken.None);
 
         // Output based on format
         string output;
