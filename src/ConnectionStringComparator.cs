@@ -150,9 +150,44 @@ public static class ConnectionStringComparator
 		var normalizedB = ConnectionStringNormalizer.Normalize(connectionStringB, redact);
 
 		// Parse normalized strings to dictionaries for comparison
-		var dictA = ParseToDictionary(normalizedA);
-		var dictB = ParseToDictionary(normalizedB);
+		return BuildSemanticResult(ParseToDictionary(normalizedA), ParseToDictionary(normalizedB));
+	}
 
+	/// <summary>
+	/// Asynchronously compares two connection strings semantically and returns a structured result.
+	/// Both inputs are normalized and parsed concurrently; cancellation is checked between phases.
+	/// </summary>
+	/// <param name="left">First connection string to compare</param>
+	/// <param name="right">Second connection string to compare</param>
+	/// <param name="cancellationToken">Token used to cancel the comparison</param>
+	/// <returns>A task producing a ComparisonResult containing three buckets of differences</returns>
+	/// <exception cref="ArgumentException">Thrown if either connection string is null or empty</exception>
+	/// <exception cref="OperationCanceledException">Thrown if the cancellation token is canceled</exception>
+	public static async Task<ComparisonResult> CompareAsync(string left, string right, CancellationToken cancellationToken = default)
+	{
+		ArgumentException.ThrowIfNullOrEmpty(left, nameof(left));
+		ArgumentException.ThrowIfNullOrEmpty(right, nameof(right));
+		cancellationToken.ThrowIfCancellationRequested();
+
+		// Phase 1: normalize and parse both sides concurrently
+		var leftTask = Task.Run(() => ParseToDictionary(ConnectionStringNormalizer.Normalize(left, redact: true)));
+		var rightTask = Task.Run(() => ParseToDictionary(ConnectionStringNormalizer.Normalize(right, redact: true)));
+		await Task.WhenAll(leftTask, rightTask).ConfigureAwait(false);
+
+		cancellationToken.ThrowIfCancellationRequested();
+
+		// Phase 2: build the comparison from the parsed inputs
+		return BuildSemanticResult(leftTask.Result, rightTask.Result);
+	}
+
+	/// <summary>
+	/// Builds a structured semantic comparison from two parsed, normalized key/value dictionaries.
+	/// </summary>
+	/// <param name="dictA">Parsed key/value pairs of the first connection string</param>
+	/// <param name="dictB">Parsed key/value pairs of the second connection string</param>
+	/// <returns>A ComparisonResult containing three buckets of differences</returns>
+	private static ComparisonResult BuildSemanticResult(Dictionary<string, string> dictA, Dictionary<string, string> dictB)
+	{
 		var result = new ComparisonResult();
 
 		// Get all unique keys from both dictionaries
