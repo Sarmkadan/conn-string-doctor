@@ -16,7 +16,13 @@ public static class ConnectionStringComparator
 	/// <param name="redact">Whether to redact sensitive information</param>
 	/// <param name="showAll">Whether to show all keys including matching ones</param>
 	/// <returns>A detailed comparison report</returns>
-	/// <exception cref="ArgumentNullException">Thrown if either connection string is null or empty</exception>
+	/// <remarks>
+	/// When both arguments are the same string instance, the key-by-key diff is skipped and the report
+	/// contains no differences (an empty diff), even when <paramref name="showAll"/> is true.
+	/// </remarks>
+	/// <exception cref="ArgumentNullException">Thrown if either connection string is null</exception>
+	/// <exception cref="ArgumentException">Thrown if either connection string is empty</exception>
+	/// <exception cref="ArgumentException">Thrown if either connection string cannot be parsed</exception>
 	public static string Compare(string connectionStringA, string connectionStringB, bool redact = true, bool showAll = false)
 	{
 		ArgumentException.ThrowIfNullOrEmpty(connectionStringA, nameof(connectionStringA));
@@ -41,6 +47,12 @@ public static class ConnectionStringComparator
 		var dictA = ParseToDictionary(normalizedA);
 		var dictB = ParseToDictionary(normalizedB);
 
+		// Self-comparison: identical references yield an empty diff (no keys are walked).
+		var allKeys = ReferenceEquals(connectionStringA, connectionStringB)
+			? new List<string>()
+			: dictA.Keys.Concat(dictB.Keys).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+		allKeys.Sort(StringComparer.OrdinalIgnoreCase);
+
 		var builder = new StringBuilder();
 		builder.AppendLine("=== Connection String Comparison ===");
 		builder.AppendLine();
@@ -63,10 +75,6 @@ public static class ConnectionStringComparator
 		builder.AppendLine($" Database: {infoB.Database}");
 		builder.AppendLine($" User: {infoB.User}");
 		builder.AppendLine();
-
-		// Compare keys
-		var allKeys = dictA.Keys.Concat(dictB.Keys).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-		allKeys.Sort(StringComparer.OrdinalIgnoreCase);
 
 		builder.AppendLine("=== Semantic Comparison ===");
 		builder.AppendLine();
@@ -139,11 +147,22 @@ public static class ConnectionStringComparator
 	/// <param name="connectionStringB">Second connection string to compare</param>
 	/// <param name="redact">Whether to redact sensitive information</param>
 	/// <returns>A ComparisonResult containing three buckets of differences</returns>
-	/// <exception cref="ArgumentNullException">Thrown if either connection string is null or empty</exception>
+	/// <remarks>
+	/// When both arguments are the same string instance, the returned result is an empty diff:
+	/// no differing, missing, or semantically-equal keys are reported, and <see cref="ComparisonResult.HasDifferences"/> is false.
+	/// </remarks>
+	/// <exception cref="ArgumentNullException">Thrown if either connection string is null</exception>
+	/// <exception cref="ArgumentException">Thrown if either connection string is empty</exception>
 	public static ComparisonResult CompareSemantically(string connectionStringA, string connectionStringB, bool redact = true)
 	{
 		ArgumentException.ThrowIfNullOrEmpty(connectionStringA, nameof(connectionStringA));
 		ArgumentException.ThrowIfNullOrEmpty(connectionStringB, nameof(connectionStringB));
+
+		// Self-comparison: identical references yield an empty diff.
+		if (ReferenceEquals(connectionStringA, connectionStringB))
+		{
+			return new ComparisonResult();
+		}
 
 		// Normalize both connection strings to canonical form
 		var normalizedA = ConnectionStringNormalizer.Normalize(connectionStringA, redact);
@@ -161,13 +180,23 @@ public static class ConnectionStringComparator
 	/// <param name="right">Second connection string to compare</param>
 	/// <param name="cancellationToken">Token used to cancel the comparison</param>
 	/// <returns>A task producing a ComparisonResult containing three buckets of differences</returns>
-	/// <exception cref="ArgumentException">Thrown if either connection string is null or empty</exception>
+	/// <remarks>
+	/// When both arguments are the same string instance, the result is an empty diff (see <see cref="CompareSemantically"/>).
+	/// </remarks>
+	/// <exception cref="ArgumentNullException">Thrown (on the returned task) if either connection string is null</exception>
+	/// <exception cref="ArgumentException">Thrown (on the returned task) if either connection string is empty</exception>
 	/// <exception cref="OperationCanceledException">Thrown if the cancellation token is canceled</exception>
 	public static async Task<ComparisonResult> CompareAsync(string left, string right, CancellationToken cancellationToken = default)
 	{
 		ArgumentException.ThrowIfNullOrEmpty(left, nameof(left));
 		ArgumentException.ThrowIfNullOrEmpty(right, nameof(right));
 		cancellationToken.ThrowIfCancellationRequested();
+
+		// Self-comparison: identical references yield an empty diff.
+		if (ReferenceEquals(left, right))
+		{
+			return new ComparisonResult();
+		}
 
 		// Phase 1: normalize and parse both sides concurrently
 		var leftTask = Task.Run(() => ParseToDictionary(ConnectionStringNormalizer.Normalize(left, redact: true)));
