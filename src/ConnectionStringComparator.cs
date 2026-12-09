@@ -6,6 +6,18 @@ namespace ConnStringDoctor;
 /// <summary>
 /// Provides comparison functionality for connection strings.
 /// </summary>
+/// <remarks>
+/// Both inputs are normalized to a canonical form before keys are compared, so different spellings of the
+/// same setting (for example <c>Server</c> and <c>Data Source</c>) are treated as the same key.
+/// <example>
+/// <code>
+/// var report = ConnectionStringComparator.Compare(
+///     "Server=db1;Database=app;User Id=svc",
+///     "Data Source=db2;Initial Catalog=app;User ID=svc");
+/// Console.WriteLine(report);
+/// </code>
+/// </example>
+/// </remarks>
 public static class ConnectionStringComparator
 {
 	/// <summary>
@@ -19,6 +31,16 @@ public static class ConnectionStringComparator
 	/// <remarks>
 	/// When both arguments are the same string instance, the key-by-key diff is skipped and the report
 	/// contains no differences (an empty diff), even when <paramref name="showAll"/> is true.
+	/// <example>
+	/// <code>
+	/// string report = ConnectionStringComparator.Compare(
+	///     "Server=db1;Database=app",
+	///     "Data Source=db1;Initial Catalog=app",
+	///     redact: true,
+	///     showAll: false);
+	/// // report ends with "No differences found (use --show-all to see all keys)"
+	/// </code>
+	/// </example>
 	/// </remarks>
 	/// <exception cref="ArgumentNullException">Thrown if either connection string is null</exception>
 	/// <exception cref="ArgumentException">Thrown if either connection string is empty</exception>
@@ -150,6 +172,15 @@ public static class ConnectionStringComparator
 	/// <remarks>
 	/// When both arguments are the same string instance, the returned result is an empty diff:
 	/// no differing, missing, or semantically-equal keys are reported, and <see cref="ComparisonResult.HasDifferences"/> is false.
+	/// <example>
+	/// <code>
+	/// ComparisonResult result = ConnectionStringComparator.CompareSemantically(
+	///     "Server=db1;Database=app;User Id=svc",
+	///     "Data Source=db2;Initial Catalog=app;User ID=svc");
+	/// // result.DifferentValues: server (db1 vs db2)
+	/// // result.SemanticallyEqualKeys: database, user id
+	/// </code>
+	/// </example>
 	/// </remarks>
 	/// <exception cref="ArgumentNullException">Thrown if either connection string is null</exception>
 	/// <exception cref="ArgumentException">Thrown if either connection string is empty</exception>
@@ -182,6 +213,16 @@ public static class ConnectionStringComparator
 	/// <returns>A task producing a ComparisonResult containing three buckets of differences</returns>
 	/// <remarks>
 	/// When both arguments are the same string instance, the result is an empty diff (see <see cref="CompareSemantically"/>).
+	/// <example>
+	/// <code>
+	/// using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+	/// ComparisonResult result = await ConnectionStringComparator.CompareAsync(
+	///     "Server=db1;Database=app",
+	///     "Server=db1;Database=app;Pooling=false",
+	///     cts.Token);
+	/// bool same = result.AreSemanticallyEquivalent;
+	/// </code>
+	/// </example>
 	/// </remarks>
 	/// <exception cref="ArgumentNullException">Thrown (on the returned task) if either connection string is null</exception>
 	/// <exception cref="ArgumentException">Thrown (on the returned task) if either connection string is empty</exception>
@@ -333,36 +374,104 @@ public static class ConnectionStringComparator
 /// <summary>
 /// Represents the result of a semantic comparison between two connection strings.
 /// </summary>
+/// <remarks>
+/// Keys are partitioned into four buckets: semantically equal, different values, only in A, and only in B.
+/// <example>
+/// <code>
+/// ComparisonResult result = ConnectionStringComparator.CompareSemantically(
+///     "Server=db1;Database=app",
+///     "Server=db2;Database=app");
+/// if (result.HasDifferences)
+/// {
+///     foreach (var (a, b) in result.DifferentValues)
+///     {
+///         Console.WriteLine($"{a.Key}: {a.Value} -&gt; {b.Value}");
+///     }
+/// }
+/// </code>
+/// </example>
+/// </remarks>
 public class ComparisonResult
 {
 	/// <summary>
 	/// Gets the list of keys that are semantically equal but may have different spelling.
 	/// These keys have the same canonical form and same value after normalization.
 	/// </summary>
+	/// <remarks>
+	/// <example>
+	/// <code>
+	/// var result = ConnectionStringComparator.CompareSemantically("Server=db1", "Data Source=db1");
+	/// // result.SemanticallyEqualKeys contains "server"
+	/// </code>
+	/// </example>
+	/// </remarks>
 	public List<string> SemanticallyEqualKeys { get; } = new List<string>();
 
 	/// <summary>
 	/// Gets the list of key-value pairs that have genuinely different values.
 	/// </summary>
+	/// <remarks>
+	/// <example>
+	/// <code>
+	/// var result = ConnectionStringComparator.CompareSemantically("Server=db1", "Server=db2");
+	/// foreach (var (a, b) in result.DifferentValues)
+	/// {
+	///     Console.WriteLine($"{a.Key}: {a.Value} vs {b.Value}"); // server: db1 vs db2
+	/// }
+	/// </code>
+	/// </example>
+	/// </remarks>
 	public List<(KeyValuePair<string, string> KeyA, KeyValuePair<string, string> KeyB)> DifferentValues { get; } = new List<(KeyValuePair<string, string>, KeyValuePair<string, string>)>();
 
 	/// <summary>
 	/// Gets the list of keys that are only present in the first connection string.
 	/// </summary>
+	/// <remarks>
+	/// <example>
+	/// <code>
+	/// var result = ConnectionStringComparator.CompareSemantically("Server=db1;Database=app", "Server=db1");
+	/// // result.KeysOnlyInA contains "database"
+	/// </code>
+	/// </example>
+	/// </remarks>
 	public List<string> KeysOnlyInA { get; } = new List<string>();
 
 	/// <summary>
 	/// Gets the list of keys that are only present in the second connection string.
 	/// </summary>
+	/// <remarks>
+	/// <example>
+	/// <code>
+	/// var result = ConnectionStringComparator.CompareSemantically("Server=db1", "Server=db1;Database=app");
+	/// // result.KeysOnlyInB contains "database"
+	/// </code>
+	/// </example>
+	/// </remarks>
 	public List<string> KeysOnlyInB { get; } = new List<string>();
 
 	/// <summary>
 	/// Gets a value indicating whether the connection strings are semantically equivalent.
 	/// </summary>
+	/// <remarks>
+	/// <example>
+	/// <code>
+	/// var result = ConnectionStringComparator.CompareSemantically("Server=db1", "Data Source=db1");
+	/// bool same = result.AreSemanticallyEquivalent; // true
+	/// </code>
+	/// </example>
+	/// </remarks>
 	public bool AreSemanticallyEquivalent => DifferentValues.Count == 0 && KeysOnlyInA.Count == 0 && KeysOnlyInB.Count == 0;
 
 	/// <summary>
 	/// Gets a value indicating whether there are any differences at all.
 	/// </summary>
+	/// <remarks>
+	/// <example>
+	/// <code>
+	/// var result = ConnectionStringComparator.CompareSemantically("Server=db1", "Server=db2");
+	/// bool changed = result.HasDifferences; // true
+	/// </code>
+	/// </example>
+	/// </remarks>
 	public bool HasDifferences => !AreSemanticallyEquivalent;
 }
