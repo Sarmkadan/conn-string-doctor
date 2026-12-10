@@ -1,3 +1,4 @@
+using System.Text;
 using Xunit;
 
 namespace ConnStringDoctor.Tests;
@@ -99,5 +100,77 @@ public class ConnectionStringComparatorTests
 
         Assert.Contains(passwordA, report);
         Assert.Contains(passwordB, report);
+    }
+
+    [Fact]
+    public void Compare_FiftyPlusKeysPerSide_ReportsEveryDifferenceInSortedOrder()
+    {
+        // Keys are inserted in reverse so the input order differs from the sorted report order.
+        var a = new List<string> { "Server=db1", "Database=app" };
+        var b = new List<string> { "Server=db1", "Database=app" };
+        var expectedBody = new StringBuilder();
+
+        var sharedA = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var sharedB = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 59; i >= 0; i--)
+        {
+            string key = $"setting{i:D2}";
+            string valueA = $"value{i:D2}";
+            sharedA[key] = valueA;
+
+            if (i % 7 == 3)
+            {
+                // Only in A
+                continue;
+            }
+
+            string valueB = i % 5 == 0 ? $"other{i:D2}" : valueA;
+            sharedB[key] = valueB;
+        }
+
+        for (int i = 3; i >= 0; i--)
+        {
+            // Only in B; "beta" sorts before "setting", so these lead the report.
+            sharedB[$"beta{i:D2}"] = $"extra{i:D2}";
+        }
+
+        foreach (var (key, value) in sharedA) a.Add($"{key}={value}");
+        foreach (var (key, value) in sharedB) b.Add($"{key}={value}");
+
+        Assert.True(a.Count - 2 > 50, "left side must have more than 50 keys");
+        Assert.True(b.Count - 2 > 50, "right side must have more than 50 keys");
+
+        // Build the expected semantic body independently of the comparator, in sorted key order.
+        var allKeys = sharedA.Keys.Concat(sharedB.Keys)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(k => k, StringComparer.OrdinalIgnoreCase);
+        foreach (var key in allKeys)
+        {
+            bool inA = sharedA.TryGetValue(key, out var vA);
+            bool inB = sharedB.TryGetValue(key, out var vB);
+
+            if (inA && inB && vA == vB)
+            {
+                continue;
+            }
+
+            if (inA && inB)
+            {
+                expectedBody.Append($"✗ {key}\n A: {vA}\n B: {vB}\n");
+            }
+            else if (inA)
+            {
+                expectedBody.Append($"⊖ {key} (only in A)\n A: {vA}\n B: <not present>\n");
+            }
+            else
+            {
+                expectedBody.Append($"⊕ {key} (only in B)\n A: <not present>\n B: {vB}\n");
+            }
+        }
+
+        var report = ConnectionStringComparator.Compare(string.Join(';', a), string.Join(';', b), redact: false);
+
+        var body = report.Replace("\r\n", "\n").Split("=== Semantic Comparison ===\n\n")[1];
+        Assert.Equal(expectedBody.ToString(), body);
     }
 }

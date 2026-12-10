@@ -53,9 +53,11 @@ public static class ConnectionStringComparator
 		ArgumentException.ThrowIfNullOrEmpty(connectionStringA, nameof(connectionStringA));
 		ArgumentException.ThrowIfNullOrEmpty(connectionStringB, nameof(connectionStringB));
 
-		// Normalize both connection strings to canonical form (masked for display)
-		var normalizedA = ConnectionStringNormalizer.Normalize(connectionStringA, redact);
-		var normalizedB = ConnectionStringNormalizer.Normalize(connectionStringB, redact);
+		// Normalize each side once in unmasked form; it feeds the comparison. The masked form is only needed for display.
+		var unmaskedA = ConnectionStringNormalizer.Normalize(connectionStringA);
+		var normalizedA = redact ? ConnectionStringNormalizer.Normalize(connectionStringA, redact: true) : unmaskedA;
+		var unmaskedB = ConnectionStringNormalizer.Normalize(connectionStringB);
+		var normalizedB = redact ? ConnectionStringNormalizer.Normalize(connectionStringB, redact: true) : unmaskedB;
 
 		// Parse both connection strings for metadata
 		if (!ConnectionStringParser.TryParse(connectionStringA, out var infoA, out var errorA))
@@ -69,10 +71,19 @@ public static class ConnectionStringComparator
 		}
 
 		// Compare unmasked values so that different secrets are still reported as different; masking happens when formatting.
-		var dictA = ParseToDictionary(ConnectionStringNormalizer.Normalize(connectionStringA));
-		var dictB = ParseToDictionary(ConnectionStringNormalizer.Normalize(connectionStringB));
+		var dictA = ParseToDictionary(unmaskedA);
+		var dictB = ParseToDictionary(unmaskedB);
 
-		var allKeys = dictA.Keys.Concat(dictB.Keys).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+		// Union of keys, pre-sized for disjoint inputs. A's spelling wins for keys present in both, as before.
+		var allKeys = new List<string>(dictA.Count + dictB.Count);
+		allKeys.AddRange(dictA.Keys);
+		foreach (var key in dictB.Keys)
+		{
+			if (!dictA.ContainsKey(key))
+			{
+				allKeys.Add(key);
+			}
+		}
 		allKeys.Sort(StringComparer.OrdinalIgnoreCase);
 
 		var builder = new StringBuilder();
@@ -105,44 +116,49 @@ public static class ConnectionStringComparator
 
 		foreach (var key in allKeys)
 		{
-			var valueA = dictA.TryGetValue(key, out var v) ? v : null;
-			var valueB = dictB.TryGetValue(key, out var v2) ? v2 : null;
-
-			bool inA = dictA.ContainsKey(key);
-			bool inB = dictB.ContainsKey(key);
+			// One lookup per dictionary; a missing key yields null from TryGetValue.
+			bool inA = dictA.TryGetValue(key, out var valueA);
+			bool inB = dictB.TryGetValue(key, out var valueB);
 
 			if (!showAll && !inA && !inB)
 			{
 				continue;
 			}
 
-			if (!hasDifferences && (inA != inB || valueA != valueB))
+			bool differs = inA != inB || valueA != valueB;
+			if (!hasDifferences && differs)
 			{
 				hasDifferences = true;
 			}
+
+			// Identical keys are only reported with showAll, so skip the sensitivity check for them.
+			if (!differs && !showAll)
+			{
+				continue;
+			}
+
+			// Sensitivity is decided once per key rather than for every value formatted.
+			bool mask = redact && IsSensitiveKey(key);
 
 			if (inA && inB)
 			{
 				// Key exists in both
 				if (valueA == valueB)
 				{
-					if (showAll)
-					{
-						builder.AppendLine($"✓ {key} = {FormatValue(DisplayValue(key, valueA, redact))}");
-					}
+					builder.AppendLine($"✓ {key} = {FormatValue(MaskIf(mask, valueA))}");
 				}
 				else
 				{
-					builder.AppendLine(redact && IsSensitiveKey(key) ? $"✗ {key} (values differ)" : $"✗ {key}");
-					builder.AppendLine($" A: {FormatValue(DisplayValue(key, valueA, redact))}");
-					builder.AppendLine($" B: {FormatValue(DisplayValue(key, valueB, redact))}");
+					builder.AppendLine(mask ? $"✗ {key} (values differ)" : $"✗ {key}");
+					builder.AppendLine($" A: {FormatValue(MaskIf(mask, valueA))}");
+					builder.AppendLine($" B: {FormatValue(MaskIf(mask, valueB))}");
 				}
 			}
 			else if (inA)
 			{
 				// Only in A
 				builder.AppendLine($"⊖ {key} (only in A)");
-				builder.AppendLine($" A: {FormatValue(DisplayValue(key, valueA, redact))}");
+				builder.AppendLine($" A: {FormatValue(MaskIf(mask, valueA))}");
 				builder.AppendLine(" B: <not present>");
 			}
 			else
@@ -150,7 +166,7 @@ public static class ConnectionStringComparator
 				// Only in B
 				builder.AppendLine($"⊕ {key} (only in B)");
 				builder.AppendLine(" A: <not present>");
-				builder.AppendLine($" B: {FormatValue(DisplayValue(key, valueB, redact))}");
+				builder.AppendLine($" B: {FormatValue(MaskIf(mask, valueB))}");
 			}
 		}
 
@@ -345,6 +361,17 @@ public static class ConnectionStringComparator
 	private static string? DisplayValue(string key, string? value, bool redact)
 	{
 		return redact && value is not null && IsSensitiveKey(key) ? RedactedValue : value;
+	}
+
+	/// <summary>
+	/// Replaces a value with the redaction mask when the caller has already decided the key is sensitive.
+	/// </summary>
+	/// <param name="mask">True to replace the value</param>
+	/// <param name="value">The unmasked value, or null</param>
+	/// <returns>The mask when <paramref name="mask"/> is true and the value is not null; otherwise the value</returns>
+	private static string? MaskIf(bool mask, string? value)
+	{
+		return mask && value is not null ? RedactedValue : value;
 	}
 
 	/// <summary>
