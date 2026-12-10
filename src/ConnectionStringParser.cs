@@ -49,11 +49,28 @@ public static class ConnectionStringParser
     /// Parses a connection string and returns structured information.
     /// </summary>
     /// <param name="connectionString">The connection string to parse (e.g., "Server=localhost;Database=test;User Id=admin")</param>
+    /// <param name="cancellationToken">A token that can be used to cancel the operation.</param>
     /// <returns>Structured connection string information</returns>
     /// <exception cref="ArgumentException">Thrown when the connection string is null, empty, exceeds maximum length, or contains too many key-value pairs.</exception>
+    /// <exception cref="OperationCanceledException">Thrown when cancellation was requested.</exception>
     public static ConnectionStringInfo Parse(string connectionString)
     {
-        if (!TryParse(connectionString, out var result, out var error))
+        return Parse(connectionString, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Parses a connection string and returns structured information.
+    /// </summary>
+    /// <param name="connectionString">The connection string to parse (e.g., "Server=localhost;Database=test;User Id=admin")</param>
+    /// <param name="cancellationToken">A token that can be used to cancel the operation.</param>
+    /// <returns>Structured connection string information</returns>
+    /// <exception cref="ArgumentException">Thrown when the connection string is null, empty, exceeds maximum length, or contains too many key-value pairs.</exception>
+    /// <exception cref="OperationCanceledException">Thrown when cancellation was requested.</exception>
+    public static ConnectionStringInfo Parse(string connectionString, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (!TryParse(connectionString, out var result, out var error, cancellationToken))
         {
             throw new ArgumentException(error, nameof(connectionString));
         }
@@ -67,12 +84,34 @@ public static class ConnectionStringParser
     /// <param name="connectionString">The connection string to parse (e.g., "Server=localhost;Database=test;User Id=admin")</param>
     /// <param name="result">The parsed information when parsing succeeds; otherwise <c>null</c>.</param>
     /// <param name="error">An empty string when parsing succeeds; otherwise a description of why the connection string was rejected.</param>
+    /// <param name="cancellationToken">A token that can be used to cancel the operation.</param>
     /// <returns><c>true</c> if the connection string was parsed; otherwise <c>false</c>.</returns>
+    /// <exception cref="OperationCanceledException">Thrown when cancellation was requested.</exception>
     public static bool TryParse(
         string connectionString,
         [NotNullWhen(true)] out ConnectionStringInfo? result,
         out string error)
     {
+        return TryParse(connectionString, out result, out error, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Attempts to parse a connection string without throwing.
+    /// </summary>
+    /// <param name="connectionString">The connection string to parse (e.g., "Server=localhost;Database=test;User Id=admin")</param>
+    /// <param name="result">The parsed information when parsing succeeds; otherwise <c>null</c>.</param>
+    /// <param name="error">An empty string when parsing succeeds; otherwise a description of why the connection string was rejected.</param>
+    /// <param name="cancellationToken">A token that can be used to cancel the operation.</param>
+    /// <returns><c>true</c> if the connection string was parsed; otherwise <c>false</c>.</returns>
+    /// <exception cref="OperationCanceledException">Thrown when cancellation was requested.</exception>
+    public static bool TryParse(
+        string connectionString,
+        [NotNullWhen(true)] out ConnectionStringInfo? result,
+        out string error,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
         if (string.IsNullOrWhiteSpace(connectionString))
         {
             result = null;
@@ -99,6 +138,8 @@ public static class ConnectionStringParser
 
         foreach (var pair in pairs)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             var (key, value) = ConnectionStringTokenizer.SplitPair(pair);
             if (string.IsNullOrWhiteSpace(key) || value == null)
             {

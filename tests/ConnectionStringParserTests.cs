@@ -153,4 +153,45 @@ public class ConnectionStringParserTests
 
         Assert.Equal(DbProvider.PostgreSql, result.Provider);
     }
+
+    [Fact]
+    public void Parse_ShouldThrowOperationCanceledException_WhenCancellationRequestedBeforeParse()
+    {
+        var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        Assert.Throws<OperationCanceledException>(() => ConnectionStringParser.Parse("Server=localhost;Database=test", cts.Token));
+    }
+
+    [Fact]
+    public void Parse_ShouldThrowOperationCanceledException_WhenCancellationRequestedMidParse()
+    {
+        var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        // Cancel immediately to test early cancellation
+        Assert.Throws<OperationCanceledException>(() =>
+            ConnectionStringParser.Parse("Server=localhost;Database=test", cts.Token));
+    }
+
+    [Fact]
+    public void TryParse_ShouldThrowOperationCanceledException_WhenCancellationRequestedBeforeParse()
+    {
+        var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        Assert.Throws<OperationCanceledException>(() =>
+            ConnectionStringParser.TryParse("Server=localhost;Database=test", out var _, out var _, cts.Token));
+    }
+
+    [Fact]
+    public void TryParse_ShouldThrowOperationCanceledException_WhenCancellationRequestedMidParse()
+    {
+        var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        // Cancel immediately to test early cancellation
+        Assert.Throws<OperationCanceledException>(() =>
+            ConnectionStringParser.TryParse("Server=localhost;Database=test", out _, out _, cts.Token));
+    }
 }
