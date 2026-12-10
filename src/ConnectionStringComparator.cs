@@ -220,6 +220,92 @@ public static class ConnectionStringComparator
 	}
 
 	/// <summary>
+	/// Starts a fluent configuration of <see cref="ComparatorOptions"/> for use with <see cref="CompareSemantically(string, string, ComparatorOptions, bool)"/>.
+	/// </summary>
+	/// <returns>A new <see cref="ComparatorOptionsBuilder"/> with no rules set.</returns>
+	public static ComparatorOptionsBuilder Configure()
+	{
+		return new ComparatorOptionsBuilder();
+	}
+
+	/// <summary>
+	/// Compares two connection strings semantically, applying the rules in <paramref name="options"/>.
+	/// </summary>
+	/// <param name="connectionStringA">First connection string to compare</param>
+	/// <param name="connectionStringB">Second connection string to compare</param>
+	/// <param name="options">Rules for ignored keys, value case sensitivity and missing-key defaults</param>
+	/// <param name="redact">Whether sensitive values in the result are replaced by the mask</param>
+	/// <returns>A ComparisonResult containing three buckets of differences</returns>
+	/// <remarks>
+	/// Ignored keys are removed from both sides before comparison. Missing-key defaults are added to both sides before
+	/// ignored keys are removed, so an ignored key never reports a difference even if it has a default.
+	/// </remarks>
+	/// <exception cref="ArgumentNullException">Thrown if <paramref name="options"/> is null</exception>
+	/// <exception cref="ArgumentException">Thrown if either connection string is empty or cannot be parsed</exception>
+	public static ComparisonResult CompareSemantically(string connectionStringA, string connectionStringB, ComparatorOptions options, bool redact = true)
+	{
+		ArgumentException.ThrowIfNullOrEmpty(connectionStringA, nameof(connectionStringA));
+		ArgumentException.ThrowIfNullOrEmpty(connectionStringB, nameof(connectionStringB));
+		ArgumentNullException.ThrowIfNull(options);
+
+		// Self-comparison: identical references yield an empty diff.
+		if (ReferenceEquals(connectionStringA, connectionStringB))
+		{
+			return new ComparisonResult();
+		}
+
+		var dictA = ApplyOptions(ParseToDictionary(ConnectionStringNormalizer.Normalize(connectionStringA)), options);
+		var dictB = ApplyOptions(ParseToDictionary(ConnectionStringNormalizer.Normalize(connectionStringB)), options);
+
+		var valueComparer = options.CaseInsensitiveValues ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+		return BuildSemanticResult(dictA, dictB, redact, valueComparer);
+	}
+
+	/// <summary>
+	/// Validates a key name and returns its canonical form, the same spelling used as a key in comparison results.
+	/// </summary>
+	/// <param name="key">The key name, such as <c>Server</c> or <c>Data Source</c></param>
+	/// <returns>The canonical key name</returns>
+	/// <exception cref="ArgumentException">Thrown if <paramref name="key"/> is null, empty, whitespace, contains <c>=</c> or <c>;</c>, or does not normalize to a single key</exception>
+	internal static string CanonicalKey(string key)
+	{
+		ArgumentException.ThrowIfNullOrWhiteSpace(key, nameof(key));
+		if (key.IndexOfAny(['=', ';']) >= 0)
+		{
+			throw new ArgumentException("Key name must not contain '=' or ';'.", nameof(key));
+		}
+
+		var keys = ParseToDictionary(ConnectionStringNormalizer.Normalize($"{key.Trim()}=x")).Keys;
+		if (keys.Count != 1)
+		{
+			throw new ArgumentException("Key name does not form a single connection string key.", nameof(key));
+		}
+
+		return keys.Single();
+	}
+
+	/// <summary>
+	/// Adds the configured missing-key defaults to a parsed side, then removes the ignored keys.
+	/// </summary>
+	/// <param name="dictionary">Parsed key/value pairs of one connection string; modified in place</param>
+	/// <param name="options">The rules to apply</param>
+	/// <returns>The same dictionary instance, for chaining</returns>
+	private static Dictionary<string, string> ApplyOptions(Dictionary<string, string> dictionary, ComparatorOptions options)
+	{
+		foreach (var (key, defaultValue) in options.MissingKeyDefaults)
+		{
+			dictionary.TryAdd(key, defaultValue);
+		}
+
+		foreach (var key in options.IgnoredKeys)
+		{
+			dictionary.Remove(key);
+		}
+
+		return dictionary;
+	}
+
+	/// <summary>
 	/// Asynchronously compares two connection strings semantically and returns a structured result.
 	/// Both inputs are normalized and parsed concurrently; cancellation is checked between phases.
 	/// </summary>
@@ -228,7 +314,7 @@ public static class ConnectionStringComparator
 	/// <param name="cancellationToken">Token used to cancel the comparison</param>
 	/// <returns>A task producing a ComparisonResult containing three buckets of differences</returns>
 	/// <remarks>
-	/// When both arguments are the same string instance, the result is an empty diff (see <see cref="CompareSemantically"/>).
+	/// When both arguments are the same string instance, the result is an empty diff (see <see cref="CompareSemantically(string, string, bool)"/>).
 	/// <example>
 	/// <code>
 	/// using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -272,9 +358,12 @@ public static class ConnectionStringComparator
 	/// <param name="dictA">Parsed key/value pairs of the first connection string, unmasked</param>
 	/// <param name="dictB">Parsed key/value pairs of the second connection string, unmasked</param>
 	/// <param name="redact">Whether sensitive values in <see cref="ComparisonResult.DifferentValues"/> are replaced by the mask</param>
+	/// <param name="valueComparer">Comparer deciding whether two values of the same key are equal</param>
 	/// <returns>A ComparisonResult containing three buckets of differences</returns>
-	private static ComparisonResult BuildSemanticResult(Dictionary<string, string> dictA, Dictionary<string, string> dictB, bool redact)
+	private static ComparisonResult BuildSemanticResult(Dictionary<string, string> dictA, Dictionary<string, string> dictB, bool redact, StringComparer? valueComparer = null)
 	{
+		valueComparer ??= StringComparer.Ordinal;
+
 		var result = new ComparisonResult();
 
 		// Get all unique keys from both dictionaries
@@ -291,7 +380,7 @@ public static class ConnectionStringComparator
 			if (inA && inB)
 			{
 				// Key exists in both - check if values are equal
-				if (valueA == valueB)
+				if (valueComparer.Equals(valueA, valueB))
 				{
 					// Semantically equal - different spelling (canonical form is the same)
 					result.SemanticallyEqualKeys.Add(key);
