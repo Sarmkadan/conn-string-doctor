@@ -16,6 +16,7 @@ public sealed class ReachabilityProbe : IDisposable
     private readonly ConnectionStringInfo _connectionStringInfo;
     private readonly TimeSpan _connectTimeout;
     private readonly int _maxAttempts;
+    private readonly TimeSpan _backoffBaseDelay;
     private readonly Random _random = Random.Shared;
     private bool _disposed;
 
@@ -53,11 +54,14 @@ public sealed class ReachabilityProbe : IDisposable
     /// <param name="connectionStringInfo">The connection string information to probe.</param>
     /// <param name="connectTimeout">The TCP connection timeout for each attempt. If not specified, defaults to 5 seconds.</param>
     /// <param name="maxAttempts">The maximum number of retry attempts. If not specified, defaults to 3.</param>
+    /// <param name="backoffBaseDelay">The base delay before the first retry; it doubles after each further attempt, capped at 10 seconds. Must not be negative. If not specified, defaults to 1 second.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="connectionStringInfo"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="maxAttempts"/> is less than 1 or <paramref name="backoffBaseDelay"/> is negative.</exception>
     public ReachabilityProbe(
         ConnectionStringInfo connectionStringInfo,
         TimeSpan? connectTimeout = null,
-        int maxAttempts = 3)
+        int maxAttempts = 3,
+        TimeSpan? backoffBaseDelay = null)
     {
         ArgumentNullException.ThrowIfNull(connectionStringInfo);
 
@@ -66,9 +70,15 @@ public sealed class ReachabilityProbe : IDisposable
             throw new ArgumentOutOfRangeException(nameof(maxAttempts), "Max attempts must be at least 1.");
         }
 
+        if (backoffBaseDelay is { } baseDelay && baseDelay < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(backoffBaseDelay), "Backoff base delay must not be negative.");
+        }
+
         _connectionStringInfo = connectionStringInfo;
         _connectTimeout = connectTimeout ?? GetDefaultConnectTimeout(connectionStringInfo);
         _maxAttempts = maxAttempts;
+        _backoffBaseDelay = backoffBaseDelay ?? TimeSpan.FromSeconds(1);
     }
 
     /// <summary>
@@ -78,12 +88,15 @@ public sealed class ReachabilityProbe : IDisposable
     /// <returns>A task that represents the probe operation and contains the result.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="ct"/> is null.</exception>
     /// <exception cref="ObjectDisposedException">Thrown when the probe has been disposed.</exception>
+    /// <exception cref="OperationCanceledException">Thrown when <paramref name="ct"/> is cancelled before or during the probe, including during retry backoff.</exception>
     public async Task<ReachabilityProbeResult> ProbeAsync(CancellationToken ct = default)
     {
         if (_disposed)
         {
             throw new ObjectDisposedException(nameof(ReachabilityProbe));
         }
+
+        ct.ThrowIfCancellationRequested();
 
         var stopwatch = Stopwatch.StartNew();
         var attemptTimes = new List<TimeSpan>(_maxAttempts);
@@ -93,12 +106,11 @@ public sealed class ReachabilityProbe : IDisposable
 
         try
         {
-            status = await ProbeCoreAsync(ct, attemptTimes).ConfigureAwait(false);
+            (status, details) = await ProbeCoreAsync(ct, attemptTimes).ConfigureAwait(false);
         }
-        catch (OperationCanceledException ex)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            status = ProbeStatus.Timeout;
-            exception = ex;
+            throw;
         }
         catch (Exception ex) when (ex is SocketException or ArgumentException)
         {
@@ -118,11 +130,13 @@ public sealed class ReachabilityProbe : IDisposable
                 status = ProbeStatus.OtherFailure;
             }
             exception = ex;
+            details = ex.Message;
         }
         catch (Exception ex)
         {
             status = ProbeStatus.OtherFailure;
             exception = ex;
+            details = ex.Message;
         }
         finally
         {
@@ -137,51 +151,61 @@ public sealed class ReachabilityProbe : IDisposable
             details);
     }
 
-    private async Task<ProbeStatus> ProbeCoreAsync(
+    private async Task<(ProbeStatus Status, string? Details)> ProbeCoreAsync(
         CancellationToken ct,
         List<TimeSpan> attemptTimes)
     {
         // SQLite is file based; there is nothing to resolve or connect to.
         if (_connectionStringInfo.Provider == DbProvider.Sqlite)
         {
-            return ProbeStatus.Reachable;
+            return (ProbeStatus.Reachable, null);
         }
 
         if (string.IsNullOrWhiteSpace(_connectionStringInfo.Server))
         {
-            return ProbeStatus.DnsFailure;
+            return (ProbeStatus.DnsFailure, null);
         }
 
         int port = _connectionStringInfo.Port ?? ConnectionStringParser.DefaultPort(_connectionStringInfo.Provider);
         if (port <= 0)
         {
-            return ProbeStatus.OtherFailure;
+            return (ProbeStatus.OtherFailure, null);
         }
+
+        ProbeStatus attemptStatus = ProbeStatus.Timeout;
+        string? attemptDetails = null;
 
         // Perform up to MaxAttempts probes with exponential backoff and jitter
         for (int attempt = 1; attempt <= _maxAttempts; attempt++)
         {
             var attemptStopwatch = Stopwatch.StartNew();
-            ProbeStatus attemptStatus = await ProbeSingleAttemptAsync(attempt, ct).ConfigureAwait(false);
+            (attemptStatus, attemptDetails) = await ProbeSingleAttemptAsync(attempt, ct).ConfigureAwait(false);
             attemptStopwatch.Stop();
             attemptTimes.Add(attemptStopwatch.Elapsed);
 
             if (attemptStatus == ProbeStatus.Reachable)
             {
-                return ProbeStatus.Reachable;
+                return (ProbeStatus.Reachable, null);
+            }
+
+            // Only timeouts are transient; DNS failures, refused connections and other failures are deterministic
+            if (attemptStatus != ProbeStatus.Timeout)
+            {
+                return (attemptStatus, attemptDetails);
             }
 
             // Don't wait after the last attempt
             if (attempt < _maxAttempts)
             {
-                await ApplyBackoffAsync(attempt).ConfigureAwait(false);
+                await ApplyBackoffAsync(attempt, ct).ConfigureAwait(false);
             }
         }
 
-        return ProbeStatus.Timeout; // If we exhausted all attempts without success
+        // All attempts timed out; report the status of the last attempt
+        return (attemptStatus, attemptDetails);
     }
 
-    private async Task<ProbeStatus> ProbeSingleAttemptAsync(int attemptNumber, CancellationToken ct)
+    private async Task<(ProbeStatus Status, string? Details)> ProbeSingleAttemptAsync(int attemptNumber, CancellationToken ct)
     {
         try
         {
@@ -201,7 +225,7 @@ public sealed class ReachabilityProbe : IDisposable
             {
                 LogDiagnostic("DNS resolution failed for {Host}: {ExceptionType}: {Message}",
                     _connectionStringInfo.Server, ex.GetType().Name, ex.Message);
-                return ProbeStatus.DnsFailure;
+                return (ProbeStatus.DnsFailure, $"DNS resolution failed: {ex.GetType().Name}: {ex.Message}");
             }
             dnsStopwatch.Stop();
             LogDiagnostic("DNS resolution finished for {Host}: {ElapsedMs} ms, {AddressCount} addresses resolved",
@@ -210,7 +234,7 @@ public sealed class ReachabilityProbe : IDisposable
             if (addresses.Length == 0)
             {
                 LogDiagnostic("DNS resolution returned no addresses for {Host}", _connectionStringInfo.Server);
-                return ProbeStatus.DnsFailure;
+                return (ProbeStatus.DnsFailure, "DNS resolution returned no addresses");
             }
 
             // TCP connection with timeout
@@ -231,7 +255,7 @@ public sealed class ReachabilityProbe : IDisposable
                 connectStopwatch.Stop();
                 LogDiagnostic("TCP connect to {Endpoint} succeeded after {ElapsedMs} ms",
                     endpoint, connectStopwatch.ElapsedMilliseconds);
-                return ProbeStatus.Reachable;
+                return (ProbeStatus.Reachable, null);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -241,43 +265,48 @@ public sealed class ReachabilityProbe : IDisposable
             {
                 LogDiagnostic("TCP connect to {Endpoint} timed out after {TimeoutMs} ms",
                     endpoint, _connectTimeout.TotalMilliseconds);
-                return ProbeStatus.Timeout;
+                return (ProbeStatus.Timeout, $"TCP connect timed out after {_connectTimeout.TotalMilliseconds} ms");
             }
             catch (SocketException ex) when (ex.SocketErrorCode == SocketError.ConnectionRefused)
             {
                 LogDiagnostic("TCP connect to {Endpoint} failed: Connection refused", endpoint);
-                return ProbeStatus.ConnectionRefused;
+                return (ProbeStatus.ConnectionRefused, $"TCP connect failed: {ex.SocketErrorCode}");
+            }
+            catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut)
+            {
+                LogDiagnostic("TCP connect to {Endpoint} failed: {SocketError}", endpoint, ex.SocketErrorCode);
+                return (ProbeStatus.Timeout, $"TCP connect failed: {ex.SocketErrorCode}");
             }
             catch (SocketException ex)
             {
                 LogDiagnostic("TCP connect to {Endpoint} failed: {SocketError}", endpoint, ex.SocketErrorCode);
-                return ProbeStatus.Timeout;
+                return (ProbeStatus.OtherFailure, $"TCP connect failed: {ex.SocketErrorCode}");
             }
             catch (Exception ex)
             {
                 LogDiagnostic("TCP connect to {Endpoint} failed: {ExceptionType}: {Message}",
                     endpoint, ex.GetType().Name, ex.Message);
-                return ProbeStatus.OtherFailure;
+                return (ProbeStatus.OtherFailure, $"TCP connect failed: {ex.GetType().Name}: {ex.Message}");
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             LogDiagnostic("Probe attempt cancelled");
-            return ProbeStatus.Timeout;
+            throw;
         }
     }
 
-    private async Task ApplyBackoffAsync(int attemptNumber)
+    private async Task ApplyBackoffAsync(int attemptNumber, CancellationToken ct)
     {
         // Exponential backoff with jitter
-        // Base delay: 1s * 2^(attempt-1)
+        // Base delay: backoffBaseDelay * 2^(attempt-1) (1s by default)
         // Add jitter: random value between 0 and base delay
         // Cap at reasonable maximum
-        int baseDelayMs = Math.Min(1000 * (int)Math.Pow(2, attemptNumber - 1), 10000);
+        int baseDelayMs = Math.Min((int)(_backoffBaseDelay.TotalMilliseconds * Math.Pow(2, attemptNumber - 1)), 10000);
         int jitterMs = _random.Next(0, baseDelayMs);
         int totalDelayMs = baseDelayMs + jitterMs;
 
-        await Task.Delay(totalDelayMs).ConfigureAwait(false);
+        await Task.Delay(totalDelayMs, ct).ConfigureAwait(false);
     }
 
     private static TimeSpan GetDefaultConnectTimeout(ConnectionStringInfo info)
