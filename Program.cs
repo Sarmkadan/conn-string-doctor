@@ -1,5 +1,11 @@
 using System.CommandLine;
+using System.CommandLine.Builder;
+using System.CommandLine.Parsing;
 using ConnStringDoctor;
+
+// Exit codes: 0=ok/below --fail-on, 1=warnings, 2=errors, 3=usage or parse error, 130=cancelled (Ctrl+C)
+const int UsageErrorExitCode = 3;
+const int CancelledExitCode = 130;
 
 var rootCommand = new RootCommand("Connection String Doctor - Diagnoses connection strings for common issues and compares them");
 
@@ -11,12 +17,16 @@ var listChecksOption = new Option<bool>(
 // Define options for diagnose command
 var connectionStringOption = new Option<string>(
     name: "--connection-string",
-    description: "The connection string to diagnose");
+    description: "The connection string to diagnose")
+{
+    IsRequired = true
+};
 
 var formatOption = new Option<string>(
     name: "--format",
     description: "Output format (text, markdown, html, json)",
     getDefaultValue: () => "text");
+formatOption.FromAmong("text", "markdown", "html", "json");
 
 var outputOption = new Option<FileInfo?>(
     name: "--output",
@@ -29,8 +39,8 @@ var includeSuccessOption = new Option<bool>(
 
 var failOnOption = new Option<Severity>(
     name: "--fail-on",
-    description: "Exit with code based on highest diagnostic severity: 0=ok (Info or lower), 1=warning, 2=error. If any diagnostic meets or exceeds this severity level, exit with corresponding code",
-    getDefaultValue: () => Severity.Info);
+    description: "Lowest severity that makes the exit code non-zero (Info, Warning or Error). If the highest diagnostic severity meets or exceeds this level, exit 1 for Warning or 2 for Error; otherwise exit 0",
+    getDefaultValue: () => Severity.Warning);
 
 // Define options for compare command
 var connectionStringAOption = new Option<string>(
@@ -65,6 +75,8 @@ diagnoseCommand.AddOption(failOnOption);
 
 diagnoseCommand.SetHandler(async (context) =>
 {
+    var cancellationToken = context.GetCancellationToken();
+
     try
     {
         // Parse arguments
@@ -73,6 +85,13 @@ diagnoseCommand.SetHandler(async (context) =>
         var outputFile = context.ParseResult.GetValueForOption(outputOption);
         var includeSuccess = context.ParseResult.GetValueForOption(includeSuccessOption);
         var failOnSeverity = context.ParseResult.GetValueForOption(failOnOption);
+
+        if (string.IsNullOrWhiteSpace(connectionString))
+        {
+            Console.Error.WriteLine("Error: --connection-string must not be empty");
+            context.ExitCode = UsageErrorExitCode;
+            return;
+        }
 
         // Parse the connection string using ConnectionStringParser
         var parsed = ConnectionStringParser.Parse(connectionString);
@@ -91,7 +110,7 @@ diagnoseCommand.SetHandler(async (context) =>
         };
 
         // Run all checks (logger defaults to NullLogger, so no log output is produced here)
-        var results = await new DiagnosticRunner().RunAllAsync(checks, parsed, CancellationToken.None);
+        var results = await new DiagnosticRunner().RunAllAsync(checks, parsed, cancellationToken);
 
         // Output based on format
         string output;
@@ -124,26 +143,18 @@ diagnoseCommand.SetHandler(async (context) =>
             Console.WriteLine(output);
         }
 
-        // Check if we should fail based on severity
-        // Map severity to exit codes: 0=ok (Info or lower), 1=warning, 2=error
-        var maxSeverity = results.Max(r => r.ResultSeverity);
-        var exitCode = maxSeverity switch
-        {
-            Severity.Info => 0,
-            Severity.Warning => 1,
-            Severity.Error => 2,
-            _ => 0
-        };
-
-        if (exitCode > 0)
-        {
-            context.ExitCode = exitCode;
-        }
+        // Exit code reflects the highest severity, but only when it reaches --fail-on
+        context.ExitCode = ExitCodePolicy.FromResults(results, failOnSeverity);
+    }
+    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+    {
+        Console.Error.WriteLine("Cancelled.");
+        context.ExitCode = CancelledExitCode;
     }
     catch (Exception ex)
     {
         Console.Error.WriteLine($"Error: {ex.Message}");
-        context.ExitCode = 1;
+        context.ExitCode = UsageErrorExitCode;
     }
 });
 
@@ -278,7 +289,12 @@ rootCommand.AddCommand(normalizeCommand);
 rootCommand.AddCommand(listChecksCommand);
 rootCommand.AddCommand(selftestCommand);
 
-return await rootCommand.InvokeAsync(args);
+var parser = new CommandLineBuilder(rootCommand)
+    .UseParseErrorReporting(UsageErrorExitCode)
+    .UseDefaults()
+    .Build();
+
+return await parser.InvokeAsync(args);
 
 static string FormatAsText(List<DiagnosticResult> results, bool includeSuccess)
 {
