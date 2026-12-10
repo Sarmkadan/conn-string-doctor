@@ -88,10 +88,12 @@ public static class ConnectionStringNormalizer
     /// </summary>
     /// <param name="connectionString">The connection string to normalize</param>
     /// <param name="redact">Whether to redact sensitive information</param>
+    /// <param name="cancellationToken">A token that can be used to cancel the operation.</param>
     /// <returns>The normalized connection string</returns>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="connectionString"/> is null</exception>
     /// <exception cref="ArgumentException">Thrown if <paramref name="connectionString"/> is empty or whitespace-only, or cannot be parsed</exception>
-    public static string Normalize(string connectionString, bool redact = false)
+    /// <exception cref="OperationCanceledException">Thrown when cancellation was requested.</exception>
+    public static string Normalize(string connectionString, bool redact = false, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(connectionString);
         if (string.IsNullOrWhiteSpace(connectionString))
@@ -99,11 +101,15 @@ public static class ConnectionStringNormalizer
             throw new ArgumentException("Connection string must not be empty or whitespace-only.", nameof(connectionString));
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
+
         // Parse the connection string using the existing parser
-        if (!ConnectionStringParser.TryParse(connectionString, out var parsed, out var parseError))
+        if (!ConnectionStringParser.TryParse(connectionString, out var parsed, out var parseError, cancellationToken))
         {
             throw new ArgumentException(parseError, nameof(connectionString));
         }
+
+        cancellationToken.ThrowIfCancellationRequested();
 
         // Pre-calculate the number of parts to avoid resizing
         int partCount = 0;
@@ -128,11 +134,15 @@ public static class ConnectionStringNormalizer
             parts[index++] = ("Server", serverValue);
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
+
         // Add Database
         if (!string.IsNullOrEmpty(parsed.Database))
         {
             parts[index++] = ("Database", parsed.Database);
         }
+
+        cancellationToken.ThrowIfCancellationRequested();
 
         // Add User ID
         if (!string.IsNullOrEmpty(parsed.User))
@@ -140,28 +150,39 @@ public static class ConnectionStringNormalizer
             parts[index++] = ("User ID", parsed.User);
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
+
         // Add Password (may be redacted)
         if (!string.IsNullOrEmpty(parsed.Password))
         {
             parts[index++] = ("Password", redact ? "***REDACTED***" : parsed.Password);
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
+
         // Add other properties with canonical keys
         foreach (var prop in parsed.Properties)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             string canonicalKey = GetCanonicalKey(prop.Key);
             string value = redact && IsSensitiveKey(canonicalKey) ? "***REDACTED***" : prop.Value ?? string.Empty;
             parts[index++] = (canonicalKey, value);
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
+
         // Sort keys alphabetically using Array.Sort with ordinal ignore case comparer
         Array.Sort(parts, 0, index, Comparer<(string Key, string Value)>.Create((a, b) => string.Compare(a.Key, b.Key, StringComparison.OrdinalIgnoreCase)));
+
+        cancellationToken.ThrowIfCancellationRequested();
 
         // Build the normalized connection string with a single pre-sized StringBuilder
         // Estimate capacity: average key=value; is ~20 chars, plus some overhead
         var sb = new StringBuilder(index * 24);
         for (int i = 0; i < index; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             sb.Append(parts[i].Key).Append('=').Append(parts[i].Value).Append(';');
         }
 

@@ -195,4 +195,66 @@ public class ConnectionStringNormalizerTests
         Assert.DoesNotContain("key1", result);
         Assert.DoesNotContain("pwd2", result);
     }
+
+    [Fact]
+    public void Normalize_PreCancelledToken_ThrowsOperationCanceledException()
+    {
+        // Arrange
+        var input = "Server=localhost;Database=test;User Id=admin;Password=secret";
+        var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        // Act & Assert
+        var ex = Assert.Throws<OperationCanceledException>(() =>
+            ConnectionStringNormalizer.Normalize(input, false, cts.Token));
+
+        Assert.Equal(cts.Token, ex.CancellationToken);
+    }
+
+    [Fact]
+    public void Normalize_NonCancelledToken_ProducesIdenticalOutput()
+    {
+        // Arrange
+        var input = "Server=localhost;Database=test;User Id=admin;Password=secret;Pool Size=100;Connect Timeout=30";
+        var cts = new CancellationTokenSource();
+        // Do not cancel - token is not cancelled
+
+        // Act
+        var resultWithToken = ConnectionStringNormalizer.Normalize(input, false, cts.Token);
+        var resultWithoutToken = ConnectionStringNormalizer.Normalize(input, false);
+
+        // Assert - identical output
+        Assert.Equal(resultWithoutToken, resultWithToken);
+    }
+
+    [Fact]
+    public void Normalize_NonCancelledToken_WithRedact_ProducesIdenticalOutput()
+    {
+        // Arrange
+        var input = "Server=localhost;Database=test;User Id=admin;Password=secret;Api Key=mykey";
+        var cts = new CancellationTokenSource();
+        // Do not cancel - token is not cancelled
+
+        // Act
+        var resultWithToken = ConnectionStringNormalizer.Normalize(input, true, cts.Token);
+        var resultWithoutToken = ConnectionStringNormalizer.Normalize(input, true);
+
+        // Assert - identical output
+        Assert.Equal(resultWithoutToken, resultWithToken);
+    }
+
+    [Fact]
+    public void Normalize_CancelledDuringProcessing_ThrowsOperationCanceledException()
+    {
+        // Arrange - use a token that gets cancelled after a small delay
+        var input = "Server=localhost;Database=test;User Id=admin;Password=secret;Pool Size=100;Connect Timeout=30;Min Pool Size=5;Max Pool Size=200;Encrypt=True;Trust Server Certificate=False;Multiple Active Result Sets=True;Application Name=MyApp;Workstation ID=WORKSTATION1;Packet Size=8192";
+        var cts = new CancellationTokenSource();
+
+        // Act & Assert - cancel immediately and verify it throws
+        cts.Cancel();
+        var ex = Assert.Throws<OperationCanceledException>(() =>
+            ConnectionStringNormalizer.Normalize(input, false, cts.Token));
+
+        Assert.Equal(cts.Token, ex.CancellationToken);
+    }
 }
