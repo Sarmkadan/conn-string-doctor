@@ -40,8 +40,9 @@ namespace ConnStringDoctor
         public bool KeepLength { get; set; } = false;
 
         /// <summary>
-        /// Collection of key patterns that are considered sensitive.
-        /// The default list mirrors the previous hard‑coded list.
+        /// Collection of key names that are considered sensitive. Keys are compared after removing spaces
+        /// and underscores, case-insensitively, against the whole normalised name. Keys whose normalised
+        /// name ends with "password", "pwd", "secret", "token" or "key" are always considered sensitive.
         /// </summary>
         public IReadOnlyCollection<string> SensitiveKeyPatterns { get; set; } = new List<string>
         {
@@ -53,7 +54,13 @@ namespace ConnStringDoctor
             "User",
             "Token",
             "AccessToken",
-            "Secret"
+            "Secret",
+            "Key",
+            "AccountKey",
+            "SharedAccessKey",
+            "AccessKey",
+            "ApiKey",
+            "ClientSecret"
         };
     }
 
@@ -64,6 +71,12 @@ namespace ConnStringDoctor
     {
         // Default options – used by the original overloads to preserve backward compatibility.
         private static readonly RedactionOptions DefaultOptions = new RedactionOptions();
+
+        // Normalised key suffixes that mark a key as sensitive regardless of SensitiveKeyPatterns.
+        private static readonly string[] SecretKeySuffixes = ["password", "pwd", "secret", "token", "key"];
+
+        // Normalised names of keys that identify the user and are kept by RedactKeepUser.
+        private static readonly string[] UserNameKeys = ["user", "userid"];
 
         /// <summary>
         /// Redacts all secret values in the supplied connection string.
@@ -117,8 +130,12 @@ namespace ConnStringDoctor
             }
             catch (ArgumentException)
             {
-                // If parsing fails, return the original string unchanged.
-                return connectionString;
+                // The strict parser rejected the input; fall back to a tolerant pass that never returns the original text.
+                return RedactTolerant(
+                    connectionString,
+                    key => IsSecretKey(key, options),
+                    value => RedactValue(value, mode, options),
+                    options.Mask);
             }
         }
 
@@ -198,7 +215,7 @@ namespace ConnStringDoctor
 
                 foreach (string key in builder.Keys.Cast<string>())
                 {
-                    if (IsPasswordKey(key))
+                    if (IsKeepUserSecretKey(key))
                     {
                         builder[key] = "***";
                     }
@@ -208,7 +225,7 @@ namespace ConnStringDoctor
             }
             catch (ArgumentException)
             {
-                return connectionString;
+                return RedactTolerant(connectionString, IsKeepUserSecretKey, _ => "***", "***");
             }
         }
 
@@ -251,27 +268,85 @@ namespace ConnStringDoctor
             }
             catch (ArgumentException)
             {
-                // If parsing fails, assume no secrets were detected.
-                return false;
+                // The strict parser rejected the input; the tolerant pass still reports any sensitive key it can see.
+                return ContainsSecretKeyTolerant(connectionString, key => IsSecretKey(key, options));
             }
         }
 
         /// <summary>
         /// Determines whether the specified key is considered a secret key, using the supplied options.
+        /// Matching ignores case, spaces and underscores and compares whole names; suffix rules also apply.
         /// </summary>
         private static bool IsSecretKey(string key, RedactionOptions options)
         {
-            return options.SensitiveKeyPatterns.Any(pattern =>
-                key.IndexOf(pattern, StringComparison.OrdinalIgnoreCase) >= 0);
+            string normalised = NormalizeKey(key);
+            if (SecretKeySuffixes.Any(suffix => normalised.EndsWith(suffix, StringComparison.Ordinal)))
+                return true;
+
+            return options.SensitiveKeyPatterns.Any(pattern => NormalizeKey(pattern) == normalised);
         }
 
         /// <summary>
-        /// Determines whether the specified key is a password key.
+        /// Determines whether a key is masked by <see cref="RedactKeepUser"/>: any sensitive key except user-name keys.
         /// </summary>
-        private static bool IsPasswordKey(string key)
+        private static bool IsKeepUserSecretKey(string key)
         {
-            return key.IndexOf("Password", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                   key.IndexOf("Pwd", StringComparison.OrdinalIgnoreCase) >= 0;
+            return IsSecretKey(key, DefaultOptions) && !UserNameKeys.Contains(NormalizeKey(key));
+        }
+
+        /// <summary>
+        /// Normalises a key for comparison: removes spaces and underscores and lower-cases it.
+        /// </summary>
+        private static string NormalizeKey(string key)
+        {
+            return new string(key.Where(c => c != ' ' && c != '_').ToArray()).ToLowerInvariant();
+        }
+
+        /// <summary>
+        /// Redacts a connection string without relying on the strict parser. Segments are split with
+        /// <see cref="ConnectionStringTokenizer.Split"/>; the value of every sensitive key is replaced,
+        /// and segments without '=' are kept only when they contain no '='. If the tolerant pass itself
+        /// fails, only the mask is returned.
+        /// </summary>
+        private static string RedactTolerant(string connectionString, Func<string, bool> isSensitiveKey, Func<string, string> maskValue, string mask)
+        {
+            try
+            {
+                var parts = new List<string>();
+                foreach (string segment in ConnectionStringTokenizer.Split(connectionString))
+                {
+                    var (key, value) = ConnectionStringTokenizer.SplitPair(segment);
+                    if (key is null || value is null)
+                    {
+                        if (!segment.Contains('='))
+                            parts.Add(segment);
+                        continue;
+                    }
+
+                    parts.Add(isSensitiveKey(key) ? $"{key}={maskValue(value)}" : segment);
+                }
+
+                return string.Join(";", parts);
+            }
+            catch (ArgumentException)
+            {
+                return mask;
+            }
+        }
+
+        /// <summary>
+        /// Tolerant counterpart of the strict key check: true when any segment has a sensitive key.
+        /// </summary>
+        private static bool ContainsSecretKeyTolerant(string connectionString, Func<string, bool> isSensitiveKey)
+        {
+            foreach (string segment in ConnectionStringTokenizer.Split(connectionString))
+            {
+                var (key, _) = ConnectionStringTokenizer.SplitPair(segment);
+                if (key is not null && isSensitiveKey(key))
+                    return true;
+            }
+
+            return false;
         }
 
         /// <summary>

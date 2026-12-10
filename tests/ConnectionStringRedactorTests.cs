@@ -87,4 +87,63 @@ public class ConnectionStringRedactorTests
     [Fact]
     public void ContainsSecrets_ReturnsFalseForEmptyString() =>
         Assert.False(ConnectionStringRedactor.ContainsSecrets(""));
+
+    [Theory]
+    [InlineData("Server=db;Password=S3cret;garbage")]
+    [InlineData("Server=db;Password='S3cret;Database=x")]
+    [InlineData("Server=db;Pwd=S3cret;trailing token")]
+    public void Redact_MalformedInput_NeverContainsSecret(string connectionString)
+    {
+        var result = ConnectionStringRedactor.Redact(connectionString);
+
+        Assert.DoesNotContain("S3cret", result);
+        Assert.Contains("Server=db", result);
+    }
+
+    [Fact]
+    public void RedactKeepUser_MalformedInput_NeverContainsSecret()
+    {
+        var result = ConnectionStringRedactor.RedactKeepUser("Server=db;Password=S3cret;garbage;User Id=myUser");
+
+        Assert.DoesNotContain("S3cret", result);
+        Assert.Contains("myUser", result);
+    }
+
+    [Fact]
+    public void ContainsSecrets_MalformedInputWithPassword_ReturnsTrue() =>
+        Assert.True(ConnectionStringRedactor.ContainsSecrets("Server=db;Password=S3cret;garbage"));
+
+    [Fact]
+    public void ContainsSecrets_MalformedInputWithoutSecretKey_ReturnsFalse() =>
+        Assert.False(ConnectionStringRedactor.ContainsSecrets("Server=db;Database=x;garbage"));
+
+    [Fact]
+    public void Redact_UserInstanceKey_IsNotMasked()
+    {
+        var result = ConnectionStringRedactor.Redact("Server=db;User Instance=true;Password=S3cret");
+
+        Assert.Contains("User Instance=true", result, StringComparison.OrdinalIgnoreCase);
+        Assert.False(ConnectionStringRedactor.ContainsSecrets("Server=db;User Instance=true"));
+    }
+
+    [Fact]
+    public void Redact_AccountKeyAndSharedAccessKey_AreMasked()
+    {
+        var connectionString = "Server=db;AccountKey=acc123;SharedAccessKey=sas456";
+
+        var result = ConnectionStringRedactor.Redact(connectionString);
+
+        Assert.DoesNotContain("acc123", result);
+        Assert.DoesNotContain("sas456", result);
+        Assert.True(ConnectionStringRedactor.ContainsSecrets(connectionString));
+    }
+
+    [Fact]
+    public void RedactKeepUser_Token_IsMasked()
+    {
+        var result = ConnectionStringRedactor.RedactKeepUser("Server=db;Token=tok123;User Id=myUser");
+
+        Assert.DoesNotContain("tok123", result);
+        Assert.Contains("myUser", result);
+    }
 }
