@@ -12,12 +12,12 @@ namespace ConnStringDoctor;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Compares each key that is not a known keyword for the detected provider (case-insensitive, trimmed) against
-/// that provider's keyword list. A key is reported only when its Levenshtein distance to the closest known keyword
-/// is 3 or less. Keys with no close match are ignored without a finding. Nothing is checked when the provider is
-/// unknown.
+/// Keyword lookup ignores case, surrounding whitespace, inner spaces and underscores, so <c>TrustServerCertificate</c>
+/// and <c>Trust Server Certificate</c> are the same keyword. Every key that is not known for the detected provider is
+/// reported. A "Did you mean" suggestion is added only when the closest known keyword is within a Levenshtein distance
+/// of 3. Nothing is checked when the provider is unknown.
 /// </para>
-/// <para>Severity: each reported key is a <see cref="Severity.Warning"/> that names the suggested replacement.</para>
+/// <para>Severity: each unknown key is a <see cref="Severity.Warning"/>; it names the suggested replacement when one exists.</para>
 /// <example>Misspelled <c>Connect Timeout</c> (warning, suggests <c>connect timeout</c>, distance 1):
 /// <code>Server=localhost;Port=1433;Database=app;Connect Timout=30</code>
 /// </example>
@@ -45,10 +45,13 @@ internal sealed class UnknownKeywordCheck : IDiagnosticCheck
             "port",
             "integrated security", "trusted_connection",
             "application intent", "connect timeout", "connection timeout",
-            "encrypt", "trustservercertificate", "multipleactiveresultsets",
+            "encrypt", "trustservercertificate", "trust server certificate", "multipleactiveresultsets",
             "pooling", "max pool size", "min pool size",
             "asynchronous processing", "connection reset", "network library",
-            "persist security info", "packet size"
+            "persist security info", "packet size",
+            "command timeout", "application name", "multisubnetfailover",
+            "connect retry count", "connect retry interval", "authentication", "workstation id",
+            "load balance timeout", "connection lifetime", "column encryption setting", "hostnameincertificate"
         },
 
         // PostgreSQL known keywords
@@ -59,9 +62,11 @@ internal sealed class UnknownKeywordCheck : IDiagnosticCheck
             "database", "dbname",
             "user", "username", "user id",
             "password", "pwd",
-            "sslmode", "sslcert", "sslkey", "sslrootcert",
+            "sslmode", "ssl mode", "sslcert", "sslkey", "sslrootcert",
             "connect timeout", "connection timeout",
-            "application name", "search_path", "protocol"
+            "application name", "search_path", "search path", "protocol",
+            "pooling", "minimum pool size", "maximum pool size", "timeout", "command timeout",
+            "keepalive", "trust server certificate", "include error detail"
         },
 
         // MySQL known keywords
@@ -72,10 +77,12 @@ internal sealed class UnknownKeywordCheck : IDiagnosticCheck
             "database", "db",
             "user", "username", "user id",
             "password", "pwd",
-            "sslmode",
+            "sslmode", "ssl mode",
             "connect timeout", "connection timeout",
             "compress", "use compression",
-            "allowpublickeyretrieval", "charset", "character set"
+            "allowpublickeyretrieval", "charset", "character set",
+            "pooling", "minimum pool size", "maximum pool size", "default command timeout",
+            "allow user variables", "convert zero datetime"
         },
 
         // SQLite known keywords (file-based, so mostly just the database file path)
@@ -89,6 +96,14 @@ internal sealed class UnknownKeywordCheck : IDiagnosticCheck
             "temp_store"
         }
     };
+
+    /// <summary>
+    /// Normalized form of <see cref="KnownKeywords"/> used for lookups, so spacing and underscores do not matter.
+    /// </summary>
+    private static readonly Dictionary<DbProvider, HashSet<string>> NormalizedKeywords =
+        KnownKeywords.ToDictionary(
+            pair => pair.Key,
+            pair => new HashSet<string>(pair.Value.Select(NormalizeKeyword), StringComparer.Ordinal));
 
     /// <inheritdoc />
     public Task<DiagnosticResult> RunAsync(ConnectionStringInfo info, CancellationToken ct)
@@ -104,30 +119,26 @@ internal sealed class UnknownKeywordCheck : IDiagnosticCheck
         }
 
         // Get the set of known keywords for this provider
-        if (!KnownKeywords.TryGetValue(info.Provider, out var providerKeywords))
+        if (!NormalizedKeywords.TryGetValue(info.Provider, out var providerKeywords))
         {
             // No known keywords for this provider
             return Task.FromResult(result);
         }
 
+        var displayKeywords = KnownKeywords[info.Provider];
         var unknownKeywordsFound = new List<(string Key, string? SuggestedReplacement, int Distance)>();
 
         // Check all properties against known keywords
         foreach (var kvp in info.Properties)
         {
-            string normalizedKey = kvp.Key.ToLowerInvariant().Trim();
-
-            // Check if this is a known keyword
-            if (!providerKeywords.Contains(normalizedKey, StringComparer.OrdinalIgnoreCase))
+            if (providerKeywords.Contains(NormalizeKeyword(kvp.Key)))
             {
-                // Found an unknown keyword - suggest closest match
-                var (suggested, distance) = Levenshtein.FindClosestMatch(kvp.Key, providerKeywords);
-
-                if (suggested != null)
-                {
-                    unknownKeywordsFound.Add((kvp.Key, suggested, distance));
-                }
+                continue;
             }
+
+            // Unknown keyword - suggest the closest match, if one is close enough
+            var (suggested, distance) = Levenshtein.FindClosestMatch(kvp.Key, displayKeywords);
+            unknownKeywordsFound.Add((kvp.Key, suggested, distance));
         }
 
         if (unknownKeywordsFound.Count > 0)
@@ -180,6 +191,25 @@ internal sealed class UnknownKeywordCheck : IDiagnosticCheck
     }
 
     /// <summary>
+    /// Normalizes a keyword for comparison: lower-cased, with spaces and underscores removed.
+    /// </summary>
+    /// <param name="keyword">The keyword as written in the connection string or the table.</param>
+    /// <returns>The comparison form of the keyword; empty when <paramref name="keyword"/> has only spaces and underscores.</returns>
+    private static string NormalizeKeyword(string keyword)
+    {
+        var builder = new System.Text.StringBuilder(keyword.Length);
+        foreach (char c in keyword)
+        {
+            if (c != ' ' && c != '_')
+            {
+                builder.Append(char.ToLowerInvariant(c));
+            }
+        }
+
+        return builder.ToString();
+    }
+
+    /// <summary>
     /// Levenshtein distance calculator for string similarity.
     /// </summary>
     private static class Levenshtein
@@ -195,26 +225,29 @@ internal sealed class UnknownKeywordCheck : IDiagnosticCheck
             if (string.IsNullOrEmpty(a)) return string.IsNullOrEmpty(b) ? 0 : b.Length;
             if (string.IsNullOrEmpty(b)) return a.Length;
 
-            int[,] distance = new int[a.Length + 1, b.Length + 1];
+            // Two rolling rows: the previous row and the row being computed.
+            int[] previous = new int[b.Length + 1];
+            int[] current = new int[b.Length + 1];
 
-            for (int i = 0; i <= a.Length; i++)
-                distance[i, 0] = i;
             for (int j = 0; j <= b.Length; j++)
-                distance[0, j] = j;
+                previous[j] = j;
 
             for (int i = 1; i <= a.Length; i++)
             {
+                current[0] = i;
                 for (int j = 1; j <= b.Length; j++)
                 {
                     int cost = (a[i - 1] == b[j - 1]) ? 0 : 1;
-                    distance[i, j] = Math.Min(
-                        Math.Min(distance[i - 1, j] + 1, // deletion
-                        distance[i, j - 1] + 1), // insertion
-                        distance[i - 1, j - 1] + cost); // substitution
+                    current[j] = Math.Min(
+                        Math.Min(previous[j] + 1, // deletion
+                        current[j - 1] + 1), // insertion
+                        previous[j - 1] + cost); // substitution
                 }
+
+                (previous, current) = (current, previous);
             }
 
-            return distance[a.Length, b.Length];
+            return previous[b.Length];
         }
 
         /// <summary>
@@ -229,11 +262,7 @@ internal sealed class UnknownKeywordCheck : IDiagnosticCheck
             if (string.IsNullOrEmpty(keyword) || candidates == null || !candidates.Any())
                 return (null, -1);
 
-            string normalizedKeyword = keyword.ToLowerInvariant().Trim();
-
-            // Try exact match first
-            if (candidates.Contains(normalizedKeyword, StringComparer.OrdinalIgnoreCase))
-                return (keyword, 0);
+            string normalizedKeyword = NormalizeKeyword(keyword);
 
             // Find closest match using Levenshtein distance
             string? closest = null;
@@ -241,7 +270,7 @@ internal sealed class UnknownKeywordCheck : IDiagnosticCheck
 
             foreach (var candidate in candidates)
             {
-                int distance = Distance(normalizedKeyword, candidate.ToLowerInvariant().Trim());
+                int distance = Distance(normalizedKeyword, NormalizeKeyword(candidate));
 
                 if (distance < minDistance)
                 {
