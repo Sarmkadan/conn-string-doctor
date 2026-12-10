@@ -38,6 +38,7 @@ internal sealed partial class DiagnosticRunner
     /// <param name="info">Parsed connection string information.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>The result produced by the check.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="check"/> or <paramref name="info"/> is <c>null</c>.</exception>
     /// <exception cref="Exception">Rethrows any exception thrown by the check after logging it.</exception>
     public async Task<DiagnosticResult> RunAsync(IDiagnosticCheck check, ConnectionStringInfo info, CancellationToken ct)
     {
@@ -86,9 +87,13 @@ internal sealed partial class DiagnosticRunner
     /// <param name="info">Parsed connection string information.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>The result produced by the check.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="check"/> or <paramref name="info"/> is <c>null</c>.</exception>
     /// <exception cref="Exception">Rethrows any exception thrown by the check after logging it.</exception>
     public DiagnosticResult Run(IDiagnosticCheck check, ConnectionStringInfo info, CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(check);
+        ArgumentNullException.ThrowIfNull(info);
+
         return RunAsync(check, info, ct).GetAwaiter().GetResult();
     }
 
@@ -99,9 +104,11 @@ internal sealed partial class DiagnosticRunner
     /// <param name="info">Parsed connection string information.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>The results, in the same order as <paramref name="checks"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="checks"/> or <paramref name="info"/> is <c>null</c>.</exception>
     public async Task<List<DiagnosticResult>> RunAllAsync(IEnumerable<IDiagnosticCheck> checks, ConnectionStringInfo info, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(checks);
+        ArgumentNullException.ThrowIfNull(info);
 
         var results = new List<DiagnosticResult>();
         foreach (var check in checks)
@@ -119,9 +126,11 @@ internal sealed partial class DiagnosticRunner
     /// <param name="info">Parsed connection string information.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>The results, in the same order as <paramref name="checks"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="checks"/> or <paramref name="info"/> is <c>null</c>.</exception>
     public List<DiagnosticResult> RunAll(IEnumerable<IDiagnosticCheck> checks, ConnectionStringInfo info, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(checks);
+        ArgumentNullException.ThrowIfNull(info);
 
         var results = new List<DiagnosticResult>();
         foreach (var check in checks)
