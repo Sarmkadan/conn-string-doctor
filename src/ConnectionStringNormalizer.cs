@@ -1,5 +1,7 @@
+#nullable enable
 using System.Data.Common;
 using System.Globalization;
+using System.Text;
 
 namespace ConnStringDoctor;
 
@@ -71,6 +73,16 @@ public static class ConnectionStringNormalizer
         {"packet size", "Packet Size"}
     };
 
+    // Sensitive key patterns for redaction
+    private static readonly string[] _sensitivePatterns = new[]
+    {
+        "password",
+        "pwd",
+        "secret",
+        "token",
+        "key"
+    };
+
     /// <summary>
     /// Normalizes a connection string with canonical key names, sorted keys, and consistent spacing.
     /// </summary>
@@ -90,48 +102,67 @@ public static class ConnectionStringNormalizer
             throw new ArgumentException(parseError, nameof(connectionString));
         }
 
-        // Build a dictionary of key-value pairs with canonical keys
-        var normalizedParts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // Pre-calculate the number of parts to avoid resizing
+        int partCount = 0;
+        if (!string.IsNullOrEmpty(parsed.Server)) partCount++;
+        if (!string.IsNullOrEmpty(parsed.Database)) partCount++;
+        if (!string.IsNullOrEmpty(parsed.User)) partCount++;
+        if (!string.IsNullOrEmpty(parsed.Password)) partCount++;
+        partCount += parsed.Properties.Count;
 
-        // Add Server
+        // Use a pre-sized array to hold key-value pairs for sorting
+        var parts = new (string Key, string Value)[partCount];
+        int index = 0;
+
+        // Add Server (with port if present)
         if (!string.IsNullOrEmpty(parsed.Server))
         {
-            normalizedParts["Server"] = parsed.Server;
+            string serverValue = parsed.Server;
             if (parsed.Port.HasValue)
             {
-                normalizedParts["Server"] += $",{parsed.Port}";
+                serverValue += $",{parsed.Port}";
             }
+            parts[index++] = ("Server", serverValue);
         }
 
         // Add Database
         if (!string.IsNullOrEmpty(parsed.Database))
         {
-            normalizedParts["Database"] = parsed.Database;
+            parts[index++] = ("Database", parsed.Database);
         }
 
         // Add User ID
         if (!string.IsNullOrEmpty(parsed.User))
         {
-            normalizedParts["User ID"] = parsed.User;
+            parts[index++] = ("User ID", parsed.User);
         }
 
         // Add Password (may be redacted)
         if (!string.IsNullOrEmpty(parsed.Password))
         {
-            normalizedParts["Password"] = redact ? "***REDACTED***" : parsed.Password;
+            parts[index++] = ("Password", redact ? "***REDACTED***" : parsed.Password);
         }
 
-        // Add other properties
+        // Add other properties with canonical keys
         foreach (var prop in parsed.Properties)
         {
             string canonicalKey = GetCanonicalKey(prop.Key);
-            normalizedParts[canonicalKey] = redact && IsSensitiveKey(canonicalKey)
-                ? "***REDACTED***"
-                : prop.Value;
+            string value = redact && IsSensitiveKey(canonicalKey) ? "***REDACTED***" : prop.Value ?? string.Empty;
+            parts[index++] = (canonicalKey, value);
         }
 
-        // Build the normalized connection string with sorted keys
-        return BuildConnectionString(normalizedParts);
+        // Sort keys alphabetically using Array.Sort with ordinal ignore case comparer
+        Array.Sort(parts, 0, index, Comparer<(string Key, string Value)>.Create((a, b) => string.Compare(a.Key, b.Key, StringComparison.OrdinalIgnoreCase)));
+
+        // Build the normalized connection string with a single pre-sized StringBuilder
+        // Estimate capacity: average key=value; is ~20 chars, plus some overhead
+        var sb = new StringBuilder(index * 24);
+        for (int i = 0; i < index; i++)
+        {
+            sb.Append(parts[i].Key).Append('=').Append(parts[i].Value).Append(';');
+        }
+
+        return sb.ToString();
     }
 
     /// <summary>
@@ -166,7 +197,7 @@ public static class ConnectionStringNormalizer
         }
 
         // Split by spaces and capitalize each word
-        var parts = key.Split(new[] {' ', '-', '_'}, StringSplitOptions.RemoveEmptyEntries);
+        var parts = key.Split(new[] { ' ', '-', '_' }, StringSplitOptions.RemoveEmptyEntries);
         for (int i = 0; i < parts.Length; i++)
         {
             if (parts[i].Length > 0)
@@ -189,41 +220,13 @@ public static class ConnectionStringNormalizer
         }
 
         string normalized = key.ToLowerInvariant();
-        return normalized.Contains("password") ||
-               normalized.Contains("pwd") ||
-               normalized.Contains("secret") ||
-               normalized.Contains("token") ||
-               normalized.Contains("key");
-    }
-
-    /// <summary>
-    /// Builds a properly formatted connection string from key-value pairs.
-    /// </summary>
-    private static string BuildConnectionString(Dictionary<string, string> parts)
-    {
-        if (parts.Count == 0)
+        foreach (var pattern in _sensitivePatterns)
         {
-            return string.Empty;
-        }
-
-        // Use DbConnectionStringBuilder for proper formatting
-        var builder = new DbConnectionStringBuilder();
-
-        // Sort keys alphabetically for consistent output
-        foreach (var kvp in parts.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
-        {
-            // Parse server string to extract host and port if needed
-            if (string.Equals(kvp.Key, "Server", StringComparison.OrdinalIgnoreCase) && kvp.Value.Contains(','))
+            if (normalized.Contains(pattern))
             {
-                // Server is already formatted as "host,port" from parsing
-                builder[kvp.Key] = kvp.Value;
-            }
-            else
-            {
-                builder[kvp.Key] = kvp.Value;
+                return true;
             }
         }
-
-        return builder.ConnectionString;
+        return false;
     }
 }
