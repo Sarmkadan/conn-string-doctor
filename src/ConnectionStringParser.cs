@@ -105,6 +105,7 @@ public static class ConnectionStringParser
                 continue;
             }
 
+            info.AddRawPair(key, value);
             ProcessKeyValue(info, key, value);
         }
 

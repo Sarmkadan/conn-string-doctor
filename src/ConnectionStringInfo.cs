@@ -42,6 +42,21 @@ public class ConnectionStringInfo
     /// </summary>
     public Dictionary<string, string?> Properties { get; } = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
 
+    private readonly List<KeyValuePair<string, string>> _rawPairs = new();
+
+    /// <summary>
+    /// Gets every key/value pair in source order, including keys that repeat, with values unquoted.
+    /// Filled only by <see cref="ConnectionStringParser"/>; empty for instances built by other means.
+    /// </summary>
+    public IReadOnlyList<KeyValuePair<string, string>> RawPairs => _rawPairs.AsReadOnly();
+
+    /// <summary>
+    /// Records one key/value pair in source order, before any alias resolution or overwriting.
+    /// </summary>
+    /// <param name="key">The trimmed key as written in the connection string.</param>
+    /// <param name="value">The unquoted value as written in the connection string.</param>
+    internal void AddRawPair(string key, string value) => _rawPairs.Add(new KeyValuePair<string, string>(key, value));
+
     /// <summary>XML doc comment:
     /// Returns a string representation of the parsed connection string.
     /// </summary>

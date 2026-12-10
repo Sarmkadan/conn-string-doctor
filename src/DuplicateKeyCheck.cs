@@ -9,26 +9,54 @@ using System.Threading.Tasks;
 namespace ConnStringDoctor;
 
 /// <summary>
-/// Diagnostic check that detects duplicate keys (case-insensitive) in connection string properties.
-/// Reports which value wins when the same key appears multiple times.
+/// Diagnostic check that detects duplicate keys (case-insensitive) in connection strings and reports which value wins.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Detects a key (compared case-insensitively) that appears more than once and reports the values in order.
-/// The last value is the one most parsers use.
+/// Works on <see cref="ConnectionStringInfo.RawPairs"/>, which keeps every occurrence in source order, so repeated
+/// keys are seen even though the parser overwrites its own fields. Aliases of one field (for example
+/// <c>Server</c> and <c>Data Source</c>) count as duplicates of each other. Every value is reported in order,
+/// and the last one is the one that is used.
 /// </para>
 /// <para>
-/// Limitation: <see cref="ConnectionStringParser"/> stores properties in a case-insensitive dictionary, so a
-/// later duplicate overwrites the earlier one before this check runs. For strings parsed by the library, this
-/// check currently reports nothing. The example below shows the intended trigger.
+/// Values of password-like keys are never included in the message or warnings; they are replaced by a mask.
+/// Infos that were not produced by <see cref="ConnectionStringParser"/> have no raw pairs and are not checked.
 /// </para>
 /// <para>Severity: each duplicated key is reported as a <see cref="Severity.Warning"/>.</para>
-/// <example>Pooling set twice, with the last value winning (warning, intended trigger):
+/// <example>Pooling set twice, with the last value winning (warning):
 /// <code>Server=localhost;Database=app;Pooling=true;Pooling=false</code>
 /// </example>
 /// </remarks>
 internal sealed class DuplicateKeyCheck : IDiagnosticCheck
 {
+    private const string SecretMask = "****";
+
+    /// <summary>
+    /// Maps each keyword that names a field to the field's canonical name, matching the parser's aliases.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, string> FieldByAlias = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Server"] = "Server",
+        ["Host"] = "Server",
+        ["Hostname"] = "Server",
+        ["Data Source"] = "Server",
+        ["Address"] = "Server",
+        ["Addr"] = "Server",
+        ["Network Address"] = "Server",
+        ["Database"] = "Database",
+        ["DbName"] = "Database",
+        ["Db"] = "Database",
+        ["Initial Catalog"] = "Database",
+        ["User ID"] = "User ID",
+        ["Uid"] = "User ID",
+        ["User"] = "User ID",
+        ["Username"] = "User ID",
+        ["User Name"] = "User ID",
+        ["Password"] = "Password",
+        ["Passwd"] = "Password",
+        ["Pwd"] = "Password"
+    };
+
     /// <inheritdoc />
     public string Name => "DuplicateKeys";
 
@@ -42,29 +70,31 @@ internal sealed class DuplicateKeyCheck : IDiagnosticCheck
 
         var result = new DiagnosticResult(Name);
 
-        // Check for duplicate keys (case-insensitive)
-        var duplicateKeys = FindDuplicateKeys(info.Properties);
+        // Check for duplicate keys (case-insensitive, aliases of one field included)
+        var duplicateKeys = FindDuplicateKeys(info.RawPairs);
 
         if (duplicateKeys.Count > 0)
         {
             var message = new System.Text.StringBuilder();
             message.Append($"Found {duplicateKeys.Count} duplicate key(s): ");
 
-            foreach (var (key, values) in duplicateKeys)
+            foreach (var (key, occurrences) in duplicateKeys)
             {
-                message.Append($"'{key}'");
-                message.Append($" with values: {string.Join(", ", values.Select(v => $"'{v}'"))} ");
-                message.Append("(last value wins)");
-                message.Append("; ");
+                bool secret = occurrences.Any(o => IsPasswordLike(o.Key));
+                string keys = string.Join(", ", occurrences.Select(o => o.Key).Distinct(StringComparer.Ordinal));
+                string values = string.Join(", ", occurrences.Select(o => secret ? SecretMask : $"'{o.Value}'"));
+
+                message.Append($"'{key}' set {occurrences.Count} times ");
+                message.Append($"(keys: {keys}; values: {values}; last value wins); ");
             }
 
             result.SetMessage(message.ToString());
             result.SetDetails("Connection string contains duplicate keys. Only the last occurrence is used by most parsers.");
 
             // Add warning for each duplicate key
-            foreach (var (key, values) in duplicateKeys)
+            foreach (var (key, occurrences) in duplicateKeys)
             {
-                result.AddWarning($"Duplicate key '{key}' found {values.Count + 1} times in connection string");
+                result.AddWarning($"Duplicate key '{key}' found {occurrences.Count} times in connection string");
             }
         }
 
@@ -72,32 +102,35 @@ internal sealed class DuplicateKeyCheck : IDiagnosticCheck
     }
 
     /// <summary>
-    /// Finds duplicate keys in a case-insensitive dictionary.
-    /// Returns a dictionary mapping each duplicate key to all its values (in order of appearance).
+    /// Groups the raw pairs by field (aliases share a group, keys compare case-insensitively) and keeps the groups
+    /// that occur more than once. Each group lists its occurrences in source order.
     /// </summary>
-    private static Dictionary<string, List<string>> FindDuplicateKeys(IReadOnlyDictionary<string, string> properties)
+    private static Dictionary<string, List<KeyValuePair<string, string>>> FindDuplicateKeys(IReadOnlyList<KeyValuePair<string, string>> rawPairs)
     {
-        var duplicates = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var groups = new Dictionary<string, List<KeyValuePair<string, string>>>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var kvp in properties)
+        foreach (var pair in rawPairs)
         {
-            if (seenKeys.Contains(kvp.Key))
+            string group = FieldByAlias.TryGetValue(pair.Key, out var field) ? field : pair.Key;
+            if (!groups.TryGetValue(group, out var occurrences))
             {
-                // This key was seen before - it's a duplicate
-                if (!duplicates.TryGetValue(kvp.Key, out var values))
-                {
-                    values = new List<string>();
-                    duplicates[kvp.Key] = values;
-                }
-                values.Add(kvp.Value);
+                occurrences = new List<KeyValuePair<string, string>>();
+                groups[group] = occurrences;
             }
-            else
-            {
-                seenKeys.Add(kvp.Key);
-            }
+            occurrences.Add(pair);
         }
 
-        return duplicates;
+        return groups
+            .Where(g => g.Value.Count > 1)
+            .ToDictionary(g => g.Key, g => g.Value, StringComparer.OrdinalIgnoreCase);
     }
+
+    /// <summary>
+    /// Returns whether a key holds a secret, so its values must not be printed.
+    /// </summary>
+    private static bool IsPasswordLike(string key) =>
+        key.Contains("passw", StringComparison.OrdinalIgnoreCase) ||
+        key.Contains("pwd", StringComparison.OrdinalIgnoreCase) ||
+        key.Contains("secret", StringComparison.OrdinalIgnoreCase) ||
+        key.Contains("token", StringComparison.OrdinalIgnoreCase);
 }
