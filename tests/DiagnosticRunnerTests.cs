@@ -52,20 +52,88 @@ public sealed class DiagnosticRunnerTests
     }
 
     [Fact]
-    public async Task RunAsync_CheckThrows_LogsErrorWithExceptionTypeAndRethrows()
+    public async Task RunAsync_CheckThrows_LogsErrorWithExceptionTypeAndReturnsErrorResult()
     {
         var logger = new CapturingLogger();
         var runner = new DiagnosticRunner(logger);
 
         var check = new StubCheck("Stub", _ => throw new InvalidOperationException("boom"));
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(check, Parse(), CancellationToken.None));
+        var result = await runner.RunAsync(check, Parse(), CancellationToken.None);
+
+        Assert.Equal(Severity.Error, result.ResultSeverity);
+        Assert.Equal("CHECK_FAILED: check 'Stub' failed: boom", Assert.Single(result.Errors));
 
         var error = Assert.Single(logger.Events, e => e.Level == LogLevel.Error);
         Assert.Equal(1004, error.EventId.Id);
         Assert.Contains("Stub", error.Message);
         Assert.Contains(nameof(InvalidOperationException), error.Message);
         Assert.DoesNotContain("boom", error.Message);
+    }
+
+    [Fact]
+    public async Task RunAsync_CheckThrowsWithPasswordInMessage_ResultMasksPassword()
+    {
+        var runner = new DiagnosticRunner();
+
+        var check = new StubCheck("Throwing", _ => throw new ArgumentException($"bad value {SecretPassword}"));
+
+        var result = await runner.RunAsync(check, Parse(), CancellationToken.None);
+
+        var error = Assert.Single(result.Errors);
+        Assert.DoesNotContain(SecretPassword, error);
+        Assert.Contains("bad value ****", error);
+    }
+
+    [Fact]
+    public async Task RunAsync_CheckThrowsDiagnosticCheckException_ResultUsesItsErrorCode()
+    {
+        var runner = new DiagnosticRunner();
+
+        var check = new StubCheck("Stub", _ => throw new DiagnosticCheckException("TLS_UNTRUSTED", "certificate not trusted"));
+
+        var result = await runner.RunAsync(check, Parse(), CancellationToken.None);
+
+        Assert.Equal(Severity.Error, result.ResultSeverity);
+        Assert.Equal("TLS_UNTRUSTED: check 'Stub' failed: certificate not trusted", Assert.Single(result.Errors));
+    }
+
+    [Fact]
+    public void RunAll_OneCheckThrows_RunsRemainingChecks()
+    {
+        var runner = new DiagnosticRunner();
+        var checks = new IDiagnosticCheck[]
+        {
+            new StubCheck("First", _ => DiagnosticResult.Info("First", "ok")),
+            new StubCheck("Throwing", _ => throw new InvalidOperationException("boom")),
+            new StubCheck("Third", _ => DiagnosticResult.Info("Third", "ok")),
+        };
+
+        var results = runner.RunAll(checks, Parse());
+
+        Assert.Equal(new[] { "First", "Throwing", "Third" }, results.Select(r => r.Name));
+        Assert.True(results[0].IsSuccess);
+        Assert.Equal(Severity.Error, results[1].ResultSeverity);
+        Assert.True(results[2].IsSuccess);
+    }
+
+    [Fact]
+    public async Task RunAllAsync_OneCheckThrows_RunsRemainingChecks()
+    {
+        var runner = new DiagnosticRunner();
+        var checks = new IDiagnosticCheck[]
+        {
+            new StubCheck("Throwing", _ => throw new InvalidOperationException("boom")),
+            new StubCheck("Second", _ => DiagnosticResult.Warning("Second", "deprecated keyword")),
+            new StubCheck("Third", _ => DiagnosticResult.Info("Third", "ok")),
+        };
+
+        var results = await runner.RunAllAsync(checks, Parse(), CancellationToken.None);
+
+        Assert.Equal(new[] { "Throwing", "Second", "Third" }, results.Select(r => r.Name));
+        Assert.Equal(Severity.Error, results[0].ResultSeverity);
+        Assert.Equal(Severity.Warning, results[1].ResultSeverity);
+        Assert.True(results[2].IsSuccess);
     }
 
     [Fact]
@@ -79,7 +147,7 @@ public sealed class DiagnosticRunnerTests
         var throwing = new StubCheck("Throwing", _ => throw new ArgumentException($"bad value {SecretPassword}"));
         var warning = new StubCheck("Warning", _ => DiagnosticResult.Warning("Warning", $"found {SecretPassword}"));
 
-        await Assert.ThrowsAsync<ArgumentException>(() => runner.RunAsync(throwing, info, CancellationToken.None));
+        await runner.RunAsync(throwing, info, CancellationToken.None);
         await runner.RunAsync(warning, info, CancellationToken.None);
 
         Assert.All(logger.Events, e => Assert.DoesNotContain(SecretPassword, e.Message));
@@ -139,13 +207,16 @@ public sealed class DiagnosticRunnerTests
     }
 
     [Fact]
-    public void Run_CheckThrows_RethrowsException()
+    public void Run_CheckThrows_ReturnsErrorResult()
     {
         var runner = new DiagnosticRunner();
 
         var check = new StubCheck("Stub", _ => throw new InvalidOperationException("boom"));
 
-        Assert.Throws<InvalidOperationException>(() => runner.Run(check, Parse()));
+        var result = runner.Run(check, Parse());
+
+        Assert.Equal(Severity.Error, result.ResultSeverity);
+        Assert.Contains("CHECK_FAILED", Assert.Single(result.Errors));
     }
 
     [Fact]

@@ -14,12 +14,18 @@ namespace ConnStringDoctor;
 /// <list type="bullet">
 /// <item><description>Debug: check started; check completed with elapsed milliseconds.</description></item>
 /// <item><description>Information: check reported a finding (warnings or errors), with check name, severity and finding count.</description></item>
-/// <item><description>Error: check threw an exception (exception type only); the exception is rethrown.</description></item>
+/// <item><description>Error: check threw an exception (exception type only); the exception is converted into an error result.</description></item>
 /// </list>
+/// <para>A check that throws does not stop the run: its exception becomes an <see cref="Severity.Error"/> result whose message starts with the error code
+/// (<c>CHECK_FAILED</c>, or the code of a <see cref="DiagnosticCheckException"/>), followed by the check name and the exception message with the password value masked.
+/// Cancellation is not converted and still propagates.</para>
 /// <para>Connection string values are never logged. Only check names, severities, counts and exception type names appear in log output.</para>
 /// </remarks>
 internal sealed partial class DiagnosticRunner
 {
+    private const string CheckFailedErrorCode = "CHECK_FAILED";
+    private const string MaskedValue = "****";
+
     private readonly ILogger _logger;
 
     /// <summary>
@@ -39,7 +45,7 @@ internal sealed partial class DiagnosticRunner
     /// <param name="ct">Cancellation token.</param>
     /// <returns>The result produced by the check.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="check"/> or <paramref name="info"/> is <c>null</c>.</exception>
-    /// <exception cref="Exception">Rethrows any exception thrown by the check after logging it.</exception>
+    /// <exception cref="OperationCanceledException">Thrown when <paramref name="ct"/> is cancelled while the check is running.</exception>
     public async Task<DiagnosticResult> RunAsync(IDiagnosticCheck check, ConnectionStringInfo info, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(check);
@@ -76,8 +82,22 @@ internal sealed partial class DiagnosticRunner
         {
             // Log the type only: exception messages may echo connection string input.
             LogCheckFailed(_logger, checkName, ex.GetType().FullName ?? ex.GetType().Name);
-            throw;
+            return CreateFailureResult(checkName, info, ex);
         }
+    }
+
+    private static DiagnosticResult CreateFailureResult(string checkName, ConnectionStringInfo info, Exception ex)
+    {
+        var errorCode = ex is DiagnosticCheckException structured ? structured.ErrorCode : CheckFailedErrorCode;
+        var message = ex.Message;
+
+        // Exception messages may echo the password; results are rendered to output, so mask it.
+        if (!string.IsNullOrEmpty(info.Password))
+        {
+            message = message.Replace(info.Password, MaskedValue, StringComparison.Ordinal);
+        }
+
+        return DiagnosticResult.Error(checkName, $"{errorCode}: check '{checkName}' failed: {message}");
     }
 
     /// <summary>
@@ -88,7 +108,7 @@ internal sealed partial class DiagnosticRunner
     /// <param name="ct">Cancellation token.</param>
     /// <returns>The result produced by the check.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="check"/> or <paramref name="info"/> is <c>null</c>.</exception>
-    /// <exception cref="Exception">Rethrows any exception thrown by the check after logging it.</exception>
+    /// <exception cref="OperationCanceledException">Thrown when <paramref name="ct"/> is cancelled while the check is running.</exception>
     public DiagnosticResult Run(IDiagnosticCheck check, ConnectionStringInfo info, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(check);
