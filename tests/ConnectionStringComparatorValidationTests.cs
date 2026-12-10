@@ -101,11 +101,11 @@ public class ConnectionStringComparatorValidationTests
     }
 
     [Fact]
-    public void Compare_SameReferenceWithShowAll_EmitsNoKeyLines()
+    public void Compare_SameReferenceWithShowAll_ListsEveryKey()
     {
         var output = ConnectionStringComparator.Compare(Valid, Valid, showAll: true);
 
-        Assert.DoesNotContain("✓", output);
+        Assert.Contains("✓ database = x", output);
         Assert.DoesNotContain("✗", output);
         Assert.DoesNotContain("(only in", output);
     }

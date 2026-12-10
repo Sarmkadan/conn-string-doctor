@@ -20,6 +20,11 @@ namespace ConnStringDoctor;
 /// </remarks>
 public static class ConnectionStringComparator
 {
+	// Replacement shown for sensitive values when redaction is enabled.
+	private const string RedactedValue = "***REDACTED***";
+
+	private static readonly RedactionOptions MaskOptions = new() { Mask = RedactedValue };
+
 	/// <summary>
 	/// Compares two connection strings semantically by normalizing both inputs first.
 	/// </summary>
@@ -29,8 +34,6 @@ public static class ConnectionStringComparator
 	/// <param name="showAll">Whether to show all keys including matching ones</param>
 	/// <returns>A detailed comparison report</returns>
 	/// <remarks>
-	/// When both arguments are the same string instance, the key-by-key diff is skipped and the report
-	/// contains no differences (an empty diff), even when <paramref name="showAll"/> is true.
 	/// <example>
 	/// <code>
 	/// string report = ConnectionStringComparator.Compare(
@@ -50,7 +53,7 @@ public static class ConnectionStringComparator
 		ArgumentException.ThrowIfNullOrEmpty(connectionStringA, nameof(connectionStringA));
 		ArgumentException.ThrowIfNullOrEmpty(connectionStringB, nameof(connectionStringB));
 
-		// Normalize both connection strings to canonical form
+		// Normalize both connection strings to canonical form (masked for display)
 		var normalizedA = ConnectionStringNormalizer.Normalize(connectionStringA, redact);
 		var normalizedB = ConnectionStringNormalizer.Normalize(connectionStringB, redact);
 
@@ -65,14 +68,11 @@ public static class ConnectionStringComparator
 			throw new ArgumentException(errorB, nameof(connectionStringB));
 		}
 
-		// Parse normalized strings to dictionaries for comparison
-		var dictA = ParseToDictionary(normalizedA);
-		var dictB = ParseToDictionary(normalizedB);
+		// Compare unmasked values so that different secrets are still reported as different; masking happens when formatting.
+		var dictA = ParseToDictionary(ConnectionStringNormalizer.Normalize(connectionStringA));
+		var dictB = ParseToDictionary(ConnectionStringNormalizer.Normalize(connectionStringB));
 
-		// Self-comparison: identical references yield an empty diff (no keys are walked).
-		var allKeys = ReferenceEquals(connectionStringA, connectionStringB)
-			? new List<string>()
-			: dictA.Keys.Concat(dictB.Keys).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+		var allKeys = dictA.Keys.Concat(dictB.Keys).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 		allKeys.Sort(StringComparer.OrdinalIgnoreCase);
 
 		var builder = new StringBuilder();
@@ -81,7 +81,7 @@ public static class ConnectionStringComparator
 
 		// Header with basic info
 		builder.AppendLine("Connection String A:");
-		builder.AppendLine($" Original: {Truncate(connectionStringA, 80)}");
+		builder.AppendLine($" Original: {Truncate(redact ? ConnectionStringRedactor.Redact(connectionStringA, MaskOptions) : connectionStringA, 80)}");
 		builder.AppendLine($" Normalized: {Truncate(normalizedA, 80)}");
 		builder.AppendLine($" Provider: {infoA.Provider}");
 		builder.AppendLine($" Server: {infoA.Server}{(infoA.Port.HasValue ? $":{infoA.Port}" : "")}");
@@ -90,7 +90,7 @@ public static class ConnectionStringComparator
 		builder.AppendLine();
 
 		builder.AppendLine("Connection String B:");
-		builder.AppendLine($" Original: {Truncate(connectionStringB, 80)}");
+		builder.AppendLine($" Original: {Truncate(redact ? ConnectionStringRedactor.Redact(connectionStringB, MaskOptions) : connectionStringB, 80)}");
 		builder.AppendLine($" Normalized: {Truncate(normalizedB, 80)}");
 		builder.AppendLine($" Provider: {infoB.Provider}");
 		builder.AppendLine($" Server: {infoB.Server}{(infoB.Port.HasValue ? $":{infoB.Port}" : "")}");
@@ -128,21 +128,21 @@ public static class ConnectionStringComparator
 				{
 					if (showAll)
 					{
-						builder.AppendLine($"✓ {key} = {FormatValue(valueA)}");
+						builder.AppendLine($"✓ {key} = {FormatValue(DisplayValue(key, valueA, redact))}");
 					}
 				}
 				else
 				{
-					builder.AppendLine($"✗ {key}");
-					builder.AppendLine($" A: {FormatValue(valueA)}");
-					builder.AppendLine($" B: {FormatValue(valueB)}");
+					builder.AppendLine(redact && IsSensitiveKey(key) ? $"✗ {key} (values differ)" : $"✗ {key}");
+					builder.AppendLine($" A: {FormatValue(DisplayValue(key, valueA, redact))}");
+					builder.AppendLine($" B: {FormatValue(DisplayValue(key, valueB, redact))}");
 				}
 			}
 			else if (inA)
 			{
 				// Only in A
 				builder.AppendLine($"⊖ {key} (only in A)");
-				builder.AppendLine($" A: {FormatValue(valueA)}");
+				builder.AppendLine($" A: {FormatValue(DisplayValue(key, valueA, redact))}");
 				builder.AppendLine(" B: <not present>");
 			}
 			else
@@ -150,7 +150,7 @@ public static class ConnectionStringComparator
 				// Only in B
 				builder.AppendLine($"⊕ {key} (only in B)");
 				builder.AppendLine(" A: <not present>");
-				builder.AppendLine($" B: {FormatValue(valueB)}");
+				builder.AppendLine($" B: {FormatValue(DisplayValue(key, valueB, redact))}");
 			}
 		}
 
@@ -195,12 +195,12 @@ public static class ConnectionStringComparator
 			return new ComparisonResult();
 		}
 
-		// Normalize both connection strings to canonical form
-		var normalizedA = ConnectionStringNormalizer.Normalize(connectionStringA, redact);
-		var normalizedB = ConnectionStringNormalizer.Normalize(connectionStringB, redact);
+		// Normalize both connection strings to canonical form; masking is applied to the reported values only
+		var normalizedA = ConnectionStringNormalizer.Normalize(connectionStringA);
+		var normalizedB = ConnectionStringNormalizer.Normalize(connectionStringB);
 
 		// Parse normalized strings to dictionaries for comparison
-		return BuildSemanticResult(ParseToDictionary(normalizedA), ParseToDictionary(normalizedB));
+		return BuildSemanticResult(ParseToDictionary(normalizedA), ParseToDictionary(normalizedB), redact);
 	}
 
 	/// <summary>
@@ -240,23 +240,24 @@ public static class ConnectionStringComparator
 		}
 
 		// Phase 1: normalize and parse both sides concurrently
-		var leftTask = Task.Run(() => ParseToDictionary(ConnectionStringNormalizer.Normalize(left, redact: true)));
-		var rightTask = Task.Run(() => ParseToDictionary(ConnectionStringNormalizer.Normalize(right, redact: true)));
+		var leftTask = Task.Run(() => ParseToDictionary(ConnectionStringNormalizer.Normalize(left)));
+		var rightTask = Task.Run(() => ParseToDictionary(ConnectionStringNormalizer.Normalize(right)));
 		await Task.WhenAll(leftTask, rightTask).ConfigureAwait(false);
 
 		cancellationToken.ThrowIfCancellationRequested();
 
-		// Phase 2: build the comparison from the parsed inputs
-		return BuildSemanticResult(leftTask.Result, rightTask.Result);
+		// Phase 2: build the comparison from the parsed inputs (always masked)
+		return BuildSemanticResult(leftTask.Result, rightTask.Result, redact: true);
 	}
 
 	/// <summary>
 	/// Builds a structured semantic comparison from two parsed, normalized key/value dictionaries.
 	/// </summary>
-	/// <param name="dictA">Parsed key/value pairs of the first connection string</param>
-	/// <param name="dictB">Parsed key/value pairs of the second connection string</param>
+	/// <param name="dictA">Parsed key/value pairs of the first connection string, unmasked</param>
+	/// <param name="dictB">Parsed key/value pairs of the second connection string, unmasked</param>
+	/// <param name="redact">Whether sensitive values in <see cref="ComparisonResult.DifferentValues"/> are replaced by the mask</param>
 	/// <returns>A ComparisonResult containing three buckets of differences</returns>
-	private static ComparisonResult BuildSemanticResult(Dictionary<string, string> dictA, Dictionary<string, string> dictB)
+	private static ComparisonResult BuildSemanticResult(Dictionary<string, string> dictA, Dictionary<string, string> dictB, bool redact)
 	{
 		var result = new ComparisonResult();
 
@@ -282,8 +283,8 @@ public static class ConnectionStringComparator
 				else
 				{
 					// Genuinely different values
-					result.DifferentValues.Add((new KeyValuePair<string, string>(key, valueA ?? string.Empty),
-						new KeyValuePair<string, string>(key, valueB ?? string.Empty)));
+					result.DifferentValues.Add((new KeyValuePair<string, string>(key, DisplayValue(key, valueA, redact) ?? string.Empty),
+						new KeyValuePair<string, string>(key, DisplayValue(key, valueB, redact) ?? string.Empty)));
 				}
 			}
 			else if (inA)
@@ -332,6 +333,28 @@ public static class ConnectionStringComparator
 		}
 
 		return result;
+	}
+
+	/// <summary>
+	/// Returns the value to show for a key: the redaction mask when redaction is on and the key is sensitive, otherwise the value.
+	/// </summary>
+	/// <param name="key">The canonical key name</param>
+	/// <param name="value">The unmasked value, or null</param>
+	/// <param name="redact">Whether redaction is enabled</param>
+	/// <returns>The masked or original value</returns>
+	private static string? DisplayValue(string key, string? value, bool redact)
+	{
+		return redact && value is not null && IsSensitiveKey(key) ? RedactedValue : value;
+	}
+
+	/// <summary>
+	/// Determines whether a key holds a secret, using the same rules as <see cref="ConnectionStringRedactor"/>.
+	/// </summary>
+	/// <param name="key">The canonical key name</param>
+	/// <returns>True if the key's value must be masked; otherwise, false</returns>
+	private static bool IsSensitiveKey(string key)
+	{
+		return ConnectionStringRedactor.ContainsSecrets($"{key}=placeholder");
 	}
 
 	/// <summary>
