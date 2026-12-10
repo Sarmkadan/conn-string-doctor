@@ -113,6 +113,72 @@ public sealed class DiagnosticRunnerTests
         Assert.Equal("Stub", result.Name);
     }
 
+    [Fact]
+    public void Run_CleanCheck_ReturnsResult()
+    {
+        var runner = new DiagnosticRunner();
+
+        var result = runner.Run(new StubCheck("Stub", _ => DiagnosticResult.Info("Stub", "ok")), Parse());
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal("Stub", result.Name);
+    }
+
+    [Fact]
+    public void Run_CheckReportsWarning_ReturnsWarning()
+    {
+        var runner = new DiagnosticRunner();
+
+        var check = new StubCheck("Stub", _ => DiagnosticResult.Warning("Stub", "deprecated keyword"));
+
+        var result = runner.Run(check, Parse());
+
+        Assert.False(result.IsSuccess);
+        Assert.Single(result.Warnings);
+        Assert.Contains("deprecated keyword", result.Warnings[0]);
+    }
+
+    [Fact]
+    public void Run_CheckThrows_RethrowsException()
+    {
+        var runner = new DiagnosticRunner();
+
+        var check = new StubCheck("Stub", _ => throw new InvalidOperationException("boom"));
+
+        Assert.Throws<InvalidOperationException>(() => runner.Run(check, Parse()));
+    }
+
+    [Fact]
+    public void RunAll_MultipleChecks_ReturnsResultsInOrder()
+    {
+        var runner = new DiagnosticRunner();
+        var checks = new IDiagnosticCheck[]
+        {
+            new StubCheck("First", _ => DiagnosticResult.Info("First", "ok")),
+            new StubCheck("Second", _ => DiagnosticResult.Info("Second", "ok")),
+        };
+
+        var results = runner.RunAll(checks, Parse());
+
+        Assert.Equal(new[] { "First", "Second" }, results.Select(r => r.Name));
+    }
+
+    [Fact]
+    public void RunAll_RespectsCancellationToken()
+    {
+        var runner = new DiagnosticRunner();
+        var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        var checks = new IDiagnosticCheck[]
+        {
+            new StubCheck("First", _ => DiagnosticResult.Info("First", "ok")),
+            new StubCheck("Second", _ => DiagnosticResult.Info("Second", "ok")),
+        };
+
+        Assert.Throws<OperationCanceledException>(() => runner.RunAll(checks, Parse(), cts.Token));
+    }
+
     private static ConnectionStringInfo Parse() =>
         ConnectionStringParser.Parse($"Server=localhost;Database=app;Password={SecretPassword}");
 

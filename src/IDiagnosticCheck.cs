@@ -21,4 +21,15 @@ internal interface IDiagnosticCheck
     /// <param name="ct">Cancellation token.</param>
     /// <returns>A task that resolves to a <see cref="DiagnosticResult"/>.</returns>
     Task<DiagnosticResult> RunAsync(ConnectionStringInfo info, CancellationToken ct);
+
+    /// <summary>
+    /// Runs the diagnostic check synchronously.
+    /// </summary>
+    /// <param name="info">Parsed connection string information.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>A <see cref="DiagnosticResult"/>.</returns>
+    DiagnosticResult Run(ConnectionStringInfo info, CancellationToken ct = default)
+    {
+        return RunAsync(info, ct).GetAwaiter().GetResult();
+    }
 }

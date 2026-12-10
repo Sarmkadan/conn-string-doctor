@@ -32,7 +32,7 @@ internal sealed partial class DiagnosticRunner
     }
 
     /// <summary>
-    /// Runs a single diagnostic check.
+    /// Runs a single diagnostic check asynchronously.
     /// </summary>
     /// <param name="check">The check to run.</param>
     /// <param name="info">Parsed connection string information.</param>
@@ -80,7 +80,20 @@ internal sealed partial class DiagnosticRunner
     }
 
     /// <summary>
-    /// Runs the given diagnostic checks sequentially, in order.
+    /// Runs a single diagnostic check synchronously.
+    /// </summary>
+    /// <param name="check">The check to run.</param>
+    /// <param name="info">Parsed connection string information.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The result produced by the check.</returns>
+    /// <exception cref="Exception">Rethrows any exception thrown by the check after logging it.</exception>
+    public DiagnosticResult Run(IDiagnosticCheck check, ConnectionStringInfo info, CancellationToken ct = default)
+    {
+        return RunAsync(check, info, ct).GetAwaiter().GetResult();
+    }
+
+    /// <summary>
+    /// Runs the given diagnostic checks sequentially, in order, asynchronously.
     /// </summary>
     /// <param name="checks">The checks to run.</param>
     /// <param name="info">Parsed connection string information.</param>
@@ -94,6 +107,27 @@ internal sealed partial class DiagnosticRunner
         foreach (var check in checks)
         {
             results.Add(await RunAsync(check, info, ct));
+        }
+
+        return results;
+    }
+
+    /// <summary>
+    /// Runs the given diagnostic checks sequentially, in order, synchronously.
+    /// </summary>
+    /// <param name="checks">The checks to run.</param>
+    /// <param name="info">Parsed connection string information.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The results, in the same order as <paramref name="checks"/>.</returns>
+    public List<DiagnosticResult> RunAll(IEnumerable<IDiagnosticCheck> checks, ConnectionStringInfo info, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(checks);
+
+        var results = new List<DiagnosticResult>();
+        foreach (var check in checks)
+        {
+            ct.ThrowIfCancellationRequested();
+            results.Add(Run(check, info, ct));
         }
 
         return results;
