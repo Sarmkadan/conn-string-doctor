@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 
 namespace ConnStringDoctor;
 
@@ -23,49 +24,44 @@ public static class ConnectionStringTokenizer
         ArgumentNullException.ThrowIfNull(raw);
 
         var pairs = new List<string>();
-        var current = new System.Text.StringBuilder();
+        var span = raw.AsSpan();
+        int start = 0;
         char? openQuote = null;
 
-        for (int i = 0; i < raw.Length; i++)
+        for (int i = 0; i < span.Length; i++)
         {
-            char c = raw[i];
+            char c = span[i];
 
             if (openQuote is char quote)
             {
                 if (c == quote)
                 {
                     // A doubled quote inside a quoted value is an escaped quote, not the closing one.
-                    if (i + 1 < raw.Length && raw[i + 1] == quote)
+                    if (i + 1 < span.Length && span[i + 1] == quote)
                     {
-                        current.Append(c).Append(c);
                         i++;
                         continue;
                     }
 
                     openQuote = null;
                 }
-
-                current.Append(c);
                 continue;
             }
 
             if (c == '"' || c == '\'')
             {
                 openQuote = c;
-                current.Append(c);
                 continue;
             }
 
             if (c == ';')
             {
-                AddIfNotEmpty(pairs, current);
-                continue;
+                AddIfNotEmpty(pairs, span, start, i);
+                start = i + 1;
             }
-
-            current.Append(c);
         }
 
-        AddIfNotEmpty(pairs, current);
+        AddIfNotEmpty(pairs, span, start, span.Length);
         return pairs;
     }
 
@@ -81,21 +77,53 @@ public static class ConnectionStringTokenizer
     {
         ArgumentNullException.ThrowIfNull(pair);
 
-        int equalsIndex = pair.IndexOf('=');
+        var span = pair.AsSpan();
+        int equalsIndex = span.IndexOf('=');
         if (equalsIndex < 0)
         {
             return (null, null);
         }
 
-        string key = pair[..equalsIndex].Trim();
-        string value = pair[(equalsIndex + 1)..].Trim();
+        var keySpan = span[..equalsIndex].Trim();
+        var valueSpan = span[(equalsIndex + 1)..].Trim();
 
-        if (TryUnquote(value, out string unquoted))
+        string key = keySpan.ToString();
+        string value;
+
+        if (TryUnquote(valueSpan, out string unquoted))
         {
             value = unquoted;
         }
+        else
+        {
+            value = valueSpan.ToString();
+        }
 
         return (key, value);
+    }
+
+    /// <summary>
+    /// Splits a single "key=value" segment into its key and value using spans to avoid allocations.
+    /// A value wrapped in matching quotes is unquoted and its doubled quotes are collapsed to one;
+    /// a value whose quotes are not a single complete quoted literal is returned unchanged.
+    /// </summary>
+    /// <param name="pair">The "key=value" segment to split.</param>
+    /// <param name="key">The trimmed key span.</param>
+    /// <param name="value">The trimmed value span.</param>
+    /// <returns><c>true</c> if the segment has an '=' separator; otherwise <c>false</c>.</returns>
+    public static bool SplitPairSpan(ReadOnlySpan<char> pair, out ReadOnlySpan<char> key, out ReadOnlySpan<char> value)
+    {
+        int equalsIndex = pair.IndexOf('=');
+        if (equalsIndex < 0)
+        {
+            key = default;
+            value = default;
+            return false;
+        }
+
+        key = pair[..equalsIndex].Trim();
+        value = pair[(equalsIndex + 1)..].Trim();
+        return true;
     }
 
     /// <summary>
@@ -223,10 +251,19 @@ public static class ConnectionStringTokenizer
         return value;
     }
 
+    private static void AddIfNotEmpty(List<string> pairs, ReadOnlySpan<char> span, int start, int end)
+    {
+        var segment = span[start..end].Trim();
+        if (!segment.IsEmpty)
+        {
+            pairs.Add(segment.ToString());
+        }
+    }
+
     /// <summary>
     /// Unquotes a value that is exactly one quoted literal (opening quote, content, closing quote at the end).
     /// </summary>
-    private static bool TryUnquote(string value, out string result)
+    private static bool TryUnquote(ReadOnlySpan<char> value, out string result)
     {
         result = string.Empty;
         if (value.Length < 2 || (value[0] != '"' && value[0] != '\''))
@@ -264,13 +301,11 @@ public static class ConnectionStringTokenizer
         return false;
     }
 
-    private static void AddIfNotEmpty(List<string> pairs, System.Text.StringBuilder current)
+    /// <summary>
+    /// Unquotes a value that is exactly one quoted literal (opening quote, content, closing quote at the end).
+    /// </summary>
+    private static bool TryUnquote(string value, out string result)
     {
-        var value = current.ToString().Trim();
-        if (!string.IsNullOrEmpty(value))
-        {
-            pairs.Add(value);
-        }
-        current.Clear();
+        return TryUnquote(value.AsSpan(), out result);
     }
 }
