@@ -91,16 +91,19 @@ internal static class DiagnosticResultMarkdownRenderer
         {
             builder.AppendLine("**Message:**");
             builder.AppendLine();
-            builder.AppendLine($"> {result.Message.Replace("\n", "\n> ")}");
+            builder.AppendLine($"> {EscapeMarkdown(result.Message).Replace("\n", "\n> ")}");
             builder.AppendLine();
         }
 
         // Details
         if (!string.IsNullOrEmpty(result.Details))
         {
+            var fence = new string('`', Math.Max(3, LongestBacktickRun(result.Details) + 1));
             builder.AppendLine("**Details:**");
             builder.AppendLine();
-            builder.AppendLine(result.Details.Replace("\n", "\n"));
+            builder.AppendLine(fence);
+            builder.AppendLine(result.Details);
+            builder.AppendLine(fence);
             builder.AppendLine();
         }
 
@@ -115,7 +118,7 @@ internal static class DiagnosticResultMarkdownRenderer
             for (int i = 0; i < result.Errors.Count; i++)
             {
                 var error = result.Errors[i];
-                builder.AppendLine($"| {i + 1} | {EscapeMarkdown(error)} |");
+                builder.AppendLine($"| {i + 1} | {EscapeTableCell(error)} |");
             }
             builder.AppendLine();
         }
@@ -131,7 +134,7 @@ internal static class DiagnosticResultMarkdownRenderer
             for (int i = 0; i < result.Warnings.Count; i++)
             {
                 var warning = result.Warnings[i];
-                builder.AppendLine($"| {i + 1} | {EscapeMarkdown(warning)} |");
+                builder.AppendLine($"| {i + 1} | {EscapeTableCell(warning)} |");
             }
             builder.AppendLine();
         }
@@ -149,12 +152,40 @@ internal static class DiagnosticResultMarkdownRenderer
             return text;
         }
 
-        // Escape pipe characters and backslashes
-        return text.Replace("|", "&#124;")
+        // Ampersand must be escaped first so the entities produced below are not re-escaped.
+        return text.Replace("&", "&amp;")
+                  .Replace("|", "&#124;")
                   .Replace("\\", "&#92;")
                   .Replace("<", "&lt;")
-                  .Replace(">", "&gt;")
-                  .Replace("&", "&amp;");
+                  .Replace(">", "&gt;");
+    }
+
+    /// <summary>
+    /// Escapes text for a single Markdown table cell, rendering line breaks as <c>&lt;br/&gt;</c>.
+    /// </summary>
+    /// <param name="text">The text to escape.</param>
+    /// <returns>Single-line text safe for a table cell.</returns>
+    private static string EscapeTableCell(string text)
+    {
+        return EscapeMarkdown(text).Replace("\r\n", "\n").Replace("\n", "<br/>");
+    }
+
+    /// <summary>
+    /// Returns the length of the longest run of backticks in text, used to pick a code fence that cannot be closed early.
+    /// </summary>
+    /// <param name="text">The text to scan.</param>
+    /// <returns>Length of the longest backtick run, or 0 when there are none.</returns>
+    private static int LongestBacktickRun(string text)
+    {
+        int longest = 0;
+        int current = 0;
+        foreach (var ch in text)
+        {
+            current = ch == '`' ? current + 1 : 0;
+            longest = Math.Max(longest, current);
+        }
+
+        return longest;
     }
 
     /// <summary>
