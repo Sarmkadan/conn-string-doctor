@@ -62,39 +62,27 @@ public class ConnectionStringNormalizerTests
     }
 
     [Fact]
-    public void Normalize_EmptyString_ReturnsEmpty()
+    public void Normalize_EmptyString_ThrowsArgumentException()
     {
-        // Arrange
-        var input = "";
+        var ex = Assert.Throws<ArgumentException>(() => ConnectionStringNormalizer.Normalize(""));
 
-        // Act
-        var result = ConnectionStringNormalizer.Normalize(input);
-
-        // Assert
-        Assert.Equal("", result);
+        Assert.Equal("connectionString", ex.ParamName);
     }
 
     [Fact]
-    public void Normalize_NullString_ReturnsEmpty()
+    public void Normalize_NullString_ThrowsArgumentNullException()
     {
-        // Act
-        var result = ConnectionStringNormalizer.Normalize(null!);
+        var ex = Assert.Throws<ArgumentNullException>(() => ConnectionStringNormalizer.Normalize(null!));
 
-        // Assert
-        Assert.Equal("", result);
+        Assert.Equal("connectionString", ex.ParamName);
     }
 
     [Fact]
-    public void Normalize_WhitespaceOnly_ReturnsWhitespace()
+    public void Normalize_WhitespaceOnly_ThrowsArgumentException()
     {
-        // Arrange
-        var input = "   ";
+        var ex = Assert.Throws<ArgumentException>(() => ConnectionStringNormalizer.Normalize("   "));
 
-        // Act
-        var result = ConnectionStringNormalizer.Normalize(input);
-
-        // Assert
-        Assert.Equal("   ", result);
+        Assert.Equal("connectionString", ex.ParamName);
     }
 
     [Fact]

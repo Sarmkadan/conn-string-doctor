@@ -89,11 +89,14 @@ public static class ConnectionStringNormalizer
     /// <param name="connectionString">The connection string to normalize</param>
     /// <param name="redact">Whether to redact sensitive information</param>
     /// <returns>The normalized connection string</returns>
+    /// <exception cref="ArgumentNullException">Thrown if <paramref name="connectionString"/> is null</exception>
+    /// <exception cref="ArgumentException">Thrown if <paramref name="connectionString"/> is empty or whitespace-only, or cannot be parsed</exception>
     public static string Normalize(string connectionString, bool redact = false)
     {
+        ArgumentNullException.ThrowIfNull(connectionString);
         if (string.IsNullOrWhiteSpace(connectionString))
         {
-            return connectionString ?? string.Empty;
+            throw new ArgumentException("Connection string must not be empty or whitespace-only.", nameof(connectionString));
         }
 
         // Parse the connection string using the existing parser
