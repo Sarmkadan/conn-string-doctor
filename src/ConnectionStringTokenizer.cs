@@ -99,16 +99,91 @@ public static class ConnectionStringTokenizer
     }
 
     /// <summary>
-    /// Extracts host and port from a value formatted as "host,port", "host:port", or "[ipv6]:port".
+    /// Extracts the host name from a SQL Server style value, removing a leading protocol prefix
+    /// (<c>tcp:</c>, <c>np:</c>, <c>lpc:</c>, <c>admin:</c>), any port suffix, and a <c>\INSTANCE</c> suffix.
     /// </summary>
     /// <param name="value">The raw server/host value.</param>
-    /// <param name="port">When this method returns, contains the parsed port, or null if none was present.</param>
-    /// <returns>The extracted host name, with any port suffix removed.</returns>
+    /// <param name="port">When this method returns, contains the parsed port, or null if none was present.
+    /// The value is not range-checked here.</param>
+    /// <returns>The host name used for networking.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="value"/> is null.</exception>
     public static string ExtractHostAndPort(string value, out int? port)
     {
         ArgumentNullException.ThrowIfNull(value);
 
+        string host = ExtractHostAndPortCore(StripProtocolPrefix(value), out port);
+        SplitInstance(host, out string hostName, out _);
+        return hostName;
+    }
+
+    /// <summary>
+    /// Extracts the SQL Server instance name from a value of the form <c>host\INSTANCE</c>, optionally
+    /// followed by a port or preceded by a protocol prefix.
+    /// </summary>
+    /// <param name="value">The raw server/host value.</param>
+    /// <returns>The instance name, or null when the value names no instance.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="value"/> is null.</exception>
+    internal static string? ExtractInstanceName(string value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+
+        string host = ExtractHostAndPortCore(StripProtocolPrefix(value), out _);
+        SplitInstance(host, out _, out string? instanceName);
+        return instanceName;
+    }
+
+    private static readonly string[] _protocolPrefixes = ["tcp:", "np:", "lpc:", "admin:"];
+
+    /// <summary>
+    /// Splits "host\INSTANCE" into the host and the instance name. A value that is not a host followed
+    /// by a plain instance name, such as a drive-rooted Windows path ("C:\data\app.db"), is returned unchanged.
+    /// </summary>
+    private static void SplitInstance(string host, out string hostName, out string? instanceName)
+    {
+        hostName = host;
+        instanceName = null;
+
+        int backslashIndex = host.IndexOf('\\');
+        if (backslashIndex <= 0)
+        {
+            return;
+        }
+
+        string candidateHost = host[..backslashIndex];
+        string candidateInstance = host[(backslashIndex + 1)..].Trim();
+        bool isDriveLetter = candidateHost.Length == 2 && char.IsLetter(candidateHost[0]) && candidateHost[1] == ':';
+        bool isPlainName = candidateInstance.Length > 0 && !candidateInstance.Any(c => c is '\\' or '.' or ':' or '/');
+        if (isDriveLetter || !isPlainName)
+        {
+            return;
+        }
+
+        hostName = candidateHost;
+        instanceName = candidateInstance;
+    }
+
+    /// <summary>
+    /// Removes a leading SQL Server protocol prefix such as <c>tcp:</c>, if present.
+    /// </summary>
+    private static string StripProtocolPrefix(string value)
+    {
+        foreach (var prefix in _protocolPrefixes)
+        {
+            if (value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && value.Length > prefix.Length)
+            {
+                return value[prefix.Length..];
+            }
+        }
+
+        return value;
+    }
+
+    /// <summary>
+    /// Splits "host,port", "host:port", or "[ipv6]:port" into host and port, without touching
+    /// protocol prefixes or instance names.
+    /// </summary>
+    private static string ExtractHostAndPortCore(string value, out int? port)
+    {
         port = null;
 
         int commaIndex = value.IndexOf(',');

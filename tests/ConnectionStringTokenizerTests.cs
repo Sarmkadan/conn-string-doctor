@@ -17,11 +17,12 @@ public class ConnectionStringTokenizerTests
     }
 
     [Fact]
-    public void Parse_NamedInstanceWithBackslash_KeepsServerIntact()
+    public void Parse_NamedInstanceWithBackslash_StripsInstanceFromServer()
     {
         var info = ConnectionStringParser.Parse(@"Server=.\SQLEXPRESS;Database=db");
 
-        Assert.Equal(@".\SQLEXPRESS", info.Server);
+        Assert.Equal(".", info.Server);
+        Assert.Equal("SQLEXPRESS", info.Properties["Instance Name"]);
     }
 
     [Fact]

@@ -21,18 +21,23 @@ public static class ConnectionStringParser
     private static readonly Dictionary<string, FieldKind> _keywordFieldKinds = new(StringComparer.OrdinalIgnoreCase)
     {
         ["server"] = FieldKind.Server,
+        ["host"] = FieldKind.Server,
+        ["hostname"] = FieldKind.Server,
         ["data source"] = FieldKind.Server,
         ["address"] = FieldKind.Server,
         ["addr"] = FieldKind.Server,
         ["network address"] = FieldKind.Server,
         ["initial catalog"] = FieldKind.Database,
         ["database"] = FieldKind.Database,
+        ["dbname"] = FieldKind.Database,
         ["db"] = FieldKind.Database,
         ["user id"] = FieldKind.User,
         ["uid"] = FieldKind.User,
         ["user"] = FieldKind.User,
+        ["user name"] = FieldKind.User,
         ["username"] = FieldKind.User,
         ["password"] = FieldKind.Password,
+        ["passwd"] = FieldKind.Password,
         ["pwd"] = FieldKind.Password,
         ["port"] = FieldKind.Port
     };
@@ -103,7 +108,7 @@ public static class ConnectionStringParser
             ProcessKeyValue(info, key, value);
         }
 
-        DetermineProvider(info);
+        DetermineProvider(info, connectionString);
         result = info;
         error = string.Empty;
         return true;
@@ -126,10 +131,23 @@ public static class ConnectionStringParser
         switch (fieldKind)
         {
             case FieldKind.Server:
-                result.Server = ExtractHostAndPort(value, out int? port);
+                result.Server = ConnectionStringTokenizer.ExtractHostAndPort(value, out int? port);
                 if (port.HasValue)
                 {
-                    result.Port = port.Value;
+                    if (IsValidPort(port.Value))
+                    {
+                        result.Port = port.Value;
+                    }
+                    else
+                    {
+                        result.Properties[key] = value;
+                    }
+                }
+
+                string? instanceName = ConnectionStringTokenizer.ExtractInstanceName(value);
+                if (instanceName is not null)
+                {
+                    result.Properties["Instance Name"] = instanceName;
                 }
                 break;
             case FieldKind.Database:
@@ -142,13 +160,23 @@ public static class ConnectionStringParser
                 result.Password = value;
                 break;
             case FieldKind.Port:
-                if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int explicitPort))
+                if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int explicitPort) &&
+                    IsValidPort(explicitPort))
                 {
                     result.Port = explicitPort;
+                }
+                else
+                {
+                    result.Properties[key] = value;
                 }
                 break;
         }
     }
+
+    /// <summary>
+    /// Returns whether a port number is a usable TCP port (1 to 65535).
+    /// </summary>
+    private static bool IsValidPort(int port) => port is >= 1 and <= 65535;
 
     /// <summary>
     /// Normalizes key names to standard forms.
@@ -159,60 +187,14 @@ public static class ConnectionStringParser
     }
 
     /// <summary>
-    /// Extracts host and port from a value in format "host,port", "host:port", or "[ipv6]:port".
-    /// </summary>
-    private static string ExtractHostAndPort(string value, out int? port)
-    {
-        port = null;
-
-        // Comma-separated port (SQL Server style): "host,port"
-        int commaIndex = value.IndexOf(',');
-        if (commaIndex >= 0)
-        {
-            if (int.TryParse(value[(commaIndex + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out int portValue))
-            {
-                port = portValue;
-            }
-            return value[..commaIndex].Trim();
-        }
-
-        // Bracketed IPv6 address with optional port: "[2001:db8::1]:5432"
-        if (value.StartsWith('['))
-        {
-            int closeIndex = value.IndexOf(']');
-            if (closeIndex > 0)
-            {
-                if (closeIndex + 2 < value.Length && value[closeIndex + 1] == ':' &&
-                    int.TryParse(value[(closeIndex + 2)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out int v6Port))
-                {
-                    port = v6Port;
-                }
-                return value[1..closeIndex];
-            }
-
-            return value;
-        }
-
-        // Colon-separated port: only when the value contains a single colon,
-        // so raw IPv6 addresses like "2001:db8::1" are left intact.
-        int colonIndex = value.IndexOf(':');
-        if (colonIndex > 0 && colonIndex < value.Length - 1 && colonIndex == value.LastIndexOf(':') &&
-            int.TryParse(value[(colonIndex + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out int hostPort))
-        {
-            port = hostPort;
-            return value[..colonIndex];
-        }
-
-        return value;
-    }
-
-    /// <summary>
     /// Determines the database provider based on available information.
     /// </summary>
-    private static void DetermineProvider(ConnectionStringInfo result)
+    private static void DetermineProvider(ConnectionStringInfo result, string connectionString)
     {
         bool hasServer = !string.IsNullOrEmpty(result.Server);
         bool hasDatabase = !string.IsNullOrEmpty(result.Database);
+        // Keys as written, so "Host" is seen even though it is aliased to Server.
+        var rawKeys = GetNormalizedKeys(connectionString);
 
         // Check for Sqlite by file extension
         if (hasServer && (result.Server!.EndsWith(".db", StringComparison.OrdinalIgnoreCase) ||
@@ -243,6 +225,13 @@ public static class ConnectionStringParser
             return;
         }
 
+        // Npgsql-style "Host" with "Username" or "SSL Mode" (any port, so a non-default port still counts)
+        if (hasServer && rawKeys.Contains("host") && (rawKeys.Contains("username") || rawKeys.Contains("sslmode")))
+        {
+            result.Provider = DbProvider.PostgreSql;
+            return;
+        }
+
         if (result.Properties.Keys.Any(k => k.Contains("mysql", StringComparison.OrdinalIgnoreCase)))
         {
             result.Provider = DbProvider.MySql;
@@ -258,6 +247,25 @@ public static class ConnectionStringParser
         }
 
         result.Provider = DbProvider.Unknown;
+    }
+
+    /// <summary>
+    /// Collects the keys as written in the connection string, lower-cased with spaces removed,
+    /// so that "SSL Mode", "SslMode" and "sslmode" compare equal.
+    /// </summary>
+    private static HashSet<string> GetNormalizedKeys(string connectionString)
+    {
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in ConnectionStringTokenizer.Split(connectionString))
+        {
+            var (key, _) = ConnectionStringTokenizer.SplitPair(pair);
+            if (!string.IsNullOrEmpty(key))
+            {
+                keys.Add(key.Replace(" ", string.Empty));
+            }
+        }
+
+        return keys;
     }
 
     /// <summary>
