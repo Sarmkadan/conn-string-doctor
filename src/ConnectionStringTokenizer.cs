@@ -4,14 +4,16 @@ namespace ConnStringDoctor;
 
 /// <summary>
 /// Shared low-level tokenizer for ADO.NET style connection strings ("key=value;key=value"),
-/// handling quoted values and escaped semicolons. Used by <see cref="IConnectionStringProvider"/>
+/// handling quoted values. Used by <see cref="IConnectionStringProvider"/>
 /// implementations so the splitting/quoting rules live in exactly one place.
+/// Backslashes are literal, as in ADO.NET; a quote inside a quoted value is escaped by doubling it.
 /// </summary>
 public static class ConnectionStringTokenizer
 {
     /// <summary>
-    /// Splits a connection string into trimmed "key=value" segments, honoring double/single
-    /// quoted values and backslash-escaped characters.
+    /// Splits a connection string into trimmed "key=value" segments on semicolons that are not
+    /// inside a single- or double-quoted value. Backslashes are kept as-is; doubled quotes inside a
+    /// quoted value are kept doubled here and unescaped by <see cref="SplitPair"/>.
     /// </summary>
     /// <param name="raw">The raw connection string to split.</param>
     /// <returns>The list of non-empty "key=value" segments, in source order.</returns>
@@ -22,40 +24,39 @@ public static class ConnectionStringTokenizer
 
         var pairs = new List<string>();
         var current = new System.Text.StringBuilder();
-        bool inDoubleQuotes = false;
-        bool inSingleQuotes = false;
-        bool escapeNext = false;
+        char? openQuote = null;
 
-        foreach (char c in raw)
+        for (int i = 0; i < raw.Length; i++)
         {
-            if (escapeNext)
-            {
-                current.Append(c);
-                escapeNext = false;
-                continue;
-            }
+            char c = raw[i];
 
-            if (c == '\\')
+            if (openQuote is char quote)
             {
-                escapeNext = true;
-                continue;
-            }
+                if (c == quote)
+                {
+                    // A doubled quote inside a quoted value is an escaped quote, not the closing one.
+                    if (i + 1 < raw.Length && raw[i + 1] == quote)
+                    {
+                        current.Append(c).Append(c);
+                        i++;
+                        continue;
+                    }
 
-            if (c == '"' && !inSingleQuotes)
-            {
-                inDoubleQuotes = !inDoubleQuotes;
-                current.Append(c);
-                continue;
-            }
+                    openQuote = null;
+                }
 
-            if (c == '\'' && !inDoubleQuotes)
-            {
-                inSingleQuotes = !inSingleQuotes;
                 current.Append(c);
                 continue;
             }
 
-            if (c == ';' && !inDoubleQuotes && !inSingleQuotes)
+            if (c == '"' || c == '\'')
+            {
+                openQuote = c;
+                current.Append(c);
+                continue;
+            }
+
+            if (c == ';')
             {
                 AddIfNotEmpty(pairs, current);
                 continue;
@@ -69,7 +70,9 @@ public static class ConnectionStringTokenizer
     }
 
     /// <summary>
-    /// Splits a single "key=value" segment into its key and unquoted value.
+    /// Splits a single "key=value" segment into its key and value. A value wrapped in matching
+    /// quotes is unquoted and its doubled quotes are collapsed to one; a value whose quotes are not
+    /// a single complete quoted literal (for example an unterminated quote) is returned unchanged.
     /// </summary>
     /// <param name="pair">The "key=value" segment to split.</param>
     /// <returns>The trimmed key and value, or (null, null) when the segment has no '=' separator.</returns>
@@ -87,14 +90,9 @@ public static class ConnectionStringTokenizer
         string key = pair[..equalsIndex].Trim();
         string value = pair[(equalsIndex + 1)..].Trim();
 
-        if (value.Length >= 2)
+        if (TryUnquote(value, out string unquoted))
         {
-            char first = value[0];
-            char last = value[^1];
-            if ((first == '"' && last == '"') || (first == '\'' && last == '\''))
-            {
-                value = value[1..^1];
-            }
+            value = unquoted;
         }
 
         return (key, value);
@@ -148,6 +146,47 @@ public static class ConnectionStringTokenizer
         }
 
         return value;
+    }
+
+    /// <summary>
+    /// Unquotes a value that is exactly one quoted literal (opening quote, content, closing quote at the end).
+    /// </summary>
+    private static bool TryUnquote(string value, out string result)
+    {
+        result = string.Empty;
+        if (value.Length < 2 || (value[0] != '"' && value[0] != '\''))
+        {
+            return false;
+        }
+
+        char quote = value[0];
+        var content = new System.Text.StringBuilder();
+        for (int i = 1; i < value.Length; i++)
+        {
+            char c = value[i];
+            if (c != quote)
+            {
+                content.Append(c);
+                continue;
+            }
+
+            if (i + 1 < value.Length && value[i + 1] == quote)
+            {
+                content.Append(quote);
+                i++;
+                continue;
+            }
+
+            if (i == value.Length - 1)
+            {
+                result = content.ToString();
+                return true;
+            }
+
+            return false;
+        }
+
+        return false;
     }
 
     private static void AddIfNotEmpty(List<string> pairs, System.Text.StringBuilder current)

@@ -1,7 +1,6 @@
 #nullable enable
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
-using System.Text;
 
 namespace ConnStringDoctor;
 
@@ -83,9 +82,11 @@ public static class ConnectionStringParser
             return false;
         }
 
-        if (!TrySplitConnectionString(connectionString, out var pairs, out error))
+        var pairs = ConnectionStringTokenizer.Split(connectionString);
+        if (pairs.Count > MaxKeyValuePairCount)
         {
             result = null;
+            error = $"Connection string exceeds maximum of {MaxKeyValuePairCount} key-value pairs.";
             return false;
         }
 
@@ -93,8 +94,8 @@ public static class ConnectionStringParser
 
         foreach (var pair in pairs)
         {
-            var (key, value) = ParseKeyValuePair(pair);
-            if (key == null || value == null)
+            var (key, value) = ConnectionStringTokenizer.SplitPair(pair);
+            if (string.IsNullOrWhiteSpace(key) || value == null)
             {
                 continue;
             }
@@ -106,119 +107,6 @@ public static class ConnectionStringParser
         result = info;
         error = string.Empty;
         return true;
-    }
-
-    /// <summary>
-    /// Splits a connection string into key=value pairs, handling quoted values and escaped semicolons.
-    /// Returns <c>false</c> with an error message when the connection string contains too many key-value pairs.
-    /// </summary>
-    private static bool TrySplitConnectionString(string connectionString, out List<string> pairs, out string error)
-    {
-        pairs = new List<string>();
-        error = string.Empty;
-        var current = new StringBuilder();
-        bool inQuotes = false;
-        bool inSingleQuotes = false;
-        bool escapeNext = false;
-
-        for (int i = 0; i < connectionString.Length; i++)
-        {
-            char c = connectionString[i];
-
-            if (escapeNext)
-            {
-                current.Append(c);
-                escapeNext = false;
-                continue;
-            }
-
-            if (c == '\\')
-            {
-                escapeNext = true;
-                continue;
-            }
-
-            if (c == '"' && !inSingleQuotes)
-            {
-                inQuotes = !inQuotes;
-                current.Append(c);
-                continue;
-            }
-
-            if (c == '\'' && !inQuotes)
-            {
-                inSingleQuotes = !inSingleQuotes;
-                current.Append(c);
-                continue;
-            }
-
-            if (c == ';' && !inQuotes && !inSingleQuotes)
-            {
-                var pair = current.ToString().Trim();
-                if (!string.IsNullOrEmpty(pair))
-                {
-                    if (pairs.Count >= MaxKeyValuePairCount)
-                    {
-                        error = $"Connection string exceeds maximum of {MaxKeyValuePairCount} key-value pairs.";
-                        return false;
-                    }
-                    pairs.Add(pair);
-                }
-                current.Clear();
-                continue;
-            }
-
-            current.Append(c);
-        }
-
-        // Add the last pair
-        var lastPair = current.ToString().Trim();
-        if (!string.IsNullOrEmpty(lastPair))
-        {
-            if (pairs.Count >= MaxKeyValuePairCount)
-            {
-                error = $"Connection string exceeds maximum of {MaxKeyValuePairCount} key-value pairs.";
-                return false;
-            }
-            pairs.Add(lastPair);
-        }
-
-        return true;
-    }
-
-    /// <summary>
-    /// Parses a single key=value pair, handling quoted values.
-    /// </summary>
-    private static (string? key, string? value) ParseKeyValuePair(string pair)
-    {
-        int equalsIndex = pair.IndexOf('=');
-        if (equalsIndex < 0)
-        {
-            return (null, null);
-        }
-
-        string keyPart = pair[..equalsIndex].Trim();
-        string valuePart = pair[(equalsIndex + 1)..].Trim();
-
-        // Handle quoted values (both single and double quotes)
-        if (valuePart.Length >= 2)
-        {
-            char firstChar = valuePart[0];
-            char lastChar = valuePart[^1];
-
-            if ((firstChar == '"' && lastChar == '"') || (firstChar == '\'' && lastChar == '\''))
-            {
-                valuePart = valuePart[1..^1];
-            }
-        }
-
-        // If the key is empty after trimming, treat it as an invalid pair.
-        if (string.IsNullOrWhiteSpace(keyPart))
-        {
-            return (null, null);
-        }
-
-        return (keyPart, valuePart);
     }
 
     /// <summary>

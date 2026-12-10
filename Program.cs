@@ -407,11 +407,13 @@ static (int passed, int failed) RunParserTests(bool expectFailure = false)
         return info.Server == "my server,port" && info.Database == "test";
     });
 
-    // Test 2: Escaped semicolons
-    Test("Handles escaped semicolons in values", () =>
+    // Test 2: Quoted semicolons and literal backslashes
+    Test("Handles quoted semicolons in values and keeps backslashes literal", () =>
     {
-        var info = ConnectionStringParser.Parse(@"Server=server\;port;Database=test");
-        return info.Server == @"server\;port" && info.Database == "test";
+        var quoted = ConnectionStringParser.Parse(@"Server=""server;port"";Database=test");
+        var backslash = ConnectionStringParser.Parse(@"Server=.\SQLEXPRESS;Database=test");
+        return quoted.Server == "server;port" && quoted.Database == "test" &&
+               backslash.Server == @".\SQLEXPRESS";
     });
 
     // Test 3: Alias mapping - Server/Data Source
