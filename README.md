@@ -59,6 +59,13 @@ These helpers make it easier to perform conversions, inspect results, and retrie
 
 **Example usage**
 
+```bash
+dotnet run -- convert --connection-string "Server=db.local;Database=orders;User Id=app;Password=s3cret" --to postgres
+# Database=orders;Host=db.local;Password=s3cret;Username=app
+```
+
+`convert` detects the source provider unless `--from` is given, writes the converted string to stdout, and prints unmapped-key warnings to stderr. Exit codes: 0 when every key was mapped, 1 when some keys were unmapped, 2 for invalid input.
+
 
 ## Connection String Comparison
 

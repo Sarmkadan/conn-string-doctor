@@ -9,7 +9,7 @@ dotnet build conn-string-doctor.csproj
 dotnet run -- diagnose --connection-string "Server=localhost;Database=test;" --format text
 dotnet run -- list-checks
 ```
-CLI commands (System.CommandLine): `diagnose`, `compare`, `normalize`, `list-checks`, `selftest`. Output formats: text, markdown, html, json.
+CLI commands (System.CommandLine): `diagnose`, `compare`, `normalize`, `convert`, `list-checks`, `selftest`. Output formats: text, markdown, html, json.
 
 ## Tests
 ```bash

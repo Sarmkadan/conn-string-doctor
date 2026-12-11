@@ -65,6 +65,30 @@ var normalizeConnectionStringOption = new Option<string>(
     name: "--connection-string",
     description: "The connection string to normalize");
 
+// Define options for convert command
+var convertConnectionStringOption = new Option<string>(
+    name: "--connection-string",
+    description: "The connection string to convert")
+{
+    IsRequired = true
+};
+
+var convertToOption = new Option<string>(
+    name: "--to",
+    description: "Target provider (sqlserver, postgres, mysql or sqlite)")
+{
+    IsRequired = true
+};
+
+var convertFromOption = new Option<string?>(
+    name: "--from",
+    description: "Source provider (sqlserver, postgres, mysql or sqlite); detected from the connection string when omitted");
+
+var convertRedactOption = new Option<bool>(
+    name: "--redact",
+    description: "Redact sensitive values in the converted connection string",
+    getDefaultValue: () => false);
+
 // Create diagnose command
 var diagnoseCommand = new Command("diagnose", "Diagnose a connection string for common issues");
 diagnoseCommand.AddOption(connectionStringOption);
@@ -232,6 +256,26 @@ normalizeCommand.SetHandler((context) =>
     }
 });
 
+// Create convert command
+var convertCommand = new Command("convert", "Convert a connection string to another provider's dialect");
+convertCommand.AddOption(convertConnectionStringOption);
+convertCommand.AddOption(convertToOption);
+convertCommand.AddOption(convertFromOption);
+convertCommand.AddOption(convertRedactOption);
+convertCommand.AddOption(outputOption);
+
+convertCommand.SetHandler((context) =>
+{
+    context.ExitCode = ConvertCommandRunner.Run(
+        context.ParseResult.GetValueForOption(convertConnectionStringOption),
+        context.ParseResult.GetValueForOption(convertToOption),
+        context.ParseResult.GetValueForOption(convertFromOption),
+        context.ParseResult.GetValueForOption(convertRedactOption),
+        context.ParseResult.GetValueForOption(outputOption),
+        Console.Out,
+        Console.Error);
+});
+
 // Create list-checks command
 var listChecksCommand = new Command("list-checks", "List all available diagnostic checks with their descriptions");
 listChecksCommand.AddOption(listChecksOption);
@@ -286,6 +330,7 @@ selftestCommand.SetHandler((context) =>
 rootCommand.AddCommand(diagnoseCommand);
 rootCommand.AddCommand(compareCommand);
 rootCommand.AddCommand(normalizeCommand);
+rootCommand.AddCommand(convertCommand);
 rootCommand.AddCommand(listChecksCommand);
 rootCommand.AddCommand(selftestCommand);
 
