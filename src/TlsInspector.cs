@@ -43,6 +43,9 @@ internal sealed class TlsInspector : IDiagnosticCheck
     private readonly TimeSpan _connectTimeout;
     private readonly TimeSpan _handshakeTimeout;
 
+    // PostgreSQL SSLRequest: Int32 length 8, Int32 code 80877103 (0x04D2162F), both big-endian
+    private static readonly byte[] PostgresSslRequest = { 0x00, 0x00, 0x00, 0x08, 0x04, 0xD2, 0x16, 0x2F };
+
     /// <summary>
     /// Initializes a new instance of the <see cref="TlsInspector"/> class.
     /// </summary>
@@ -92,10 +95,26 @@ internal sealed class TlsInspector : IDiagnosticCheck
             return DiagnosticResult.Warning(Name, "Encryption is disabled (Encrypt=false or not specified). TLS inspection skipped.");
         }
 
+        // PostgreSQL with SSL Mode=Disable never negotiates TLS, so there is nothing to inspect
+        if (info.Provider == DbProvider.PostgreSql && GetPostgresSslMode(info) == "disable")
+        {
+            return DiagnosticResult.Info(Name, "TLS disabled by SSL Mode (Disable); TLS inspection skipped.");
+        }
+
+        // SQL Server (TDS PRELOGIN) and MySQL negotiate TLS inside their protocol, which is not implemented here.
+        // A direct TLS handshake is only valid for SQL Server with Encrypt=Strict (TDS 8.0).
+        bool inProtocolTls = info.Provider == DbProvider.MySql
+            || (info.Provider == DbProvider.SqlServer && !IsStrictEncryption(info));
+
         // Perform TLS handshake and certificate validation
         try
         {
             var tlsResult = await InspectTlsAsync(info.Server, port, info, ct).ConfigureAwait(false);
+
+            if (inProtocolTls && !tlsResult.HandshakeCompleted)
+            {
+                return InProtocolTlsNotImplemented(info.Provider, tlsResult.Errors.Count > 0 ? tlsResult.Errors[0] : "no TLS handshake");
+            }
 
             result.SetMessage(tlsResult.Message);
             result.SetDetails(tlsResult.Details);
@@ -118,10 +137,89 @@ internal sealed class TlsInspector : IDiagnosticCheck
         }
         catch (Exception ex)
         {
+            if (inProtocolTls)
+            {
+                return InProtocolTlsNotImplemented(info.Provider, ex.Message);
+            }
+
             result.AddError($"TLS inspection failed: {ex.Message}");
         }
 
         return result;
+    }
+
+    private DiagnosticResult InProtocolTlsNotImplemented(DbProvider provider, string reason)
+    {
+        bool isSqlServer = provider == DbProvider.SqlServer;
+        string negotiation = isSqlServer
+            ? "SQL Server (TDS PRELOGIN)"
+            : "MySQL (protocol handshake with CLIENT_SSL)";
+
+        return DiagnosticResult.Warning(
+            Name,
+            $"In-protocol TLS negotiation for {negotiation} is not implemented; the direct TLS handshake did not complete ({reason}).",
+            isSqlServer ? "Use Encrypt=Strict (TDS 8.0) to have TLS inspected directly." : null);
+    }
+
+    private static string GetPostgresSslMode(ConnectionStringInfo info)
+    {
+        if (!info.Properties.TryGetValue("SSL Mode", out var mode) && !info.Properties.TryGetValue("SslMode", out mode))
+        {
+            return "prefer";
+        }
+
+        string? trimmed = mode?.Trim();
+        return string.IsNullOrEmpty(trimmed) ? "prefer" : trimmed.ToLowerInvariant();
+    }
+
+    private static bool IsStrictEncryption(ConnectionStringInfo info)
+    {
+        return info.Properties.TryGetValue("Encrypt", out var value)
+            && string.Equals(value?.Trim(), "Strict", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Sends the PostgreSQL SSLRequest and reads the one-byte answer.
+    /// </summary>
+    /// <returns><c>true</c> only when the server answers <c>S</c> and TLS may start; otherwise <c>false</c> with the finding recorded in <paramref name="result"/>.</returns>
+    private async Task<bool> NegotiatePostgresSslAsync(
+        NetworkStream stream,
+        string sslMode,
+        TlsInspectionResult result,
+        CancellationToken ct)
+    {
+        await stream.WriteAsync(PostgresSslRequest, ct).ConfigureAwait(false);
+
+        var answer = new byte[1];
+        int read = await stream.ReadAsync(answer.AsMemory(), ct).ConfigureAwait(false);
+        if (read == 0)
+        {
+            result.Errors.Add("Server closed the connection without answering SSLRequest.");
+            return false;
+        }
+
+        switch (answer[0])
+        {
+            case (byte)'S':
+                return true;
+
+            case (byte)'N':
+                string message = "Server does not support TLS (SSLRequest answered 'N').";
+                if (sslMode is "disable" or "allow" or "prefer")
+                {
+                    result.Warnings.Add(message);
+                }
+                else
+                {
+                    result.Errors.Add(message);
+                }
+
+                return false;
+
+            default:
+                result.Errors.Add($"Unexpected response to SSLRequest (byte 0x{answer[0]:X2}); expected 'S' or 'N'.");
+                return false;
+        }
     }
 
     private async Task<TlsInspectionResult> InspectTlsAsync(
@@ -139,10 +237,23 @@ internal sealed class TlsInspector : IDiagnosticCheck
         // Connect to server
         await tcpClient.ConnectAsync(host, port, timeoutCts.Token).ConfigureAwait(false);
 
+        var networkStream = tcpClient.GetStream();
+
+        // Captured per call (not in a field), so a reused inspector never reports a previous run's policy errors
+        SslPolicyErrors? sslPolicyErrors = null;
         using var sslStream = new SslStream(
-            tcpClient.GetStream(),
+            networkStream,
             leaveInnerStreamOpen: false,
-            userCertificateValidationCallback: ValidateServerCertificate);
+            userCertificateValidationCallback: (sender, certificate, chain, errors) =>
+            {
+                // Accept so the handshake completes; the errors are reported after the handshake
+                if (errors != SslPolicyErrors.None)
+                {
+                    sslPolicyErrors = errors;
+                }
+
+                return true;
+            });
 
         // Perform TLS handshake
         var sslOptions = new SslClientAuthenticationOptions
@@ -157,9 +268,26 @@ internal sealed class TlsInspector : IDiagnosticCheck
 
         try
         {
+            if (info.Provider == DbProvider.PostgreSql)
+            {
+                // PostgreSQL does not start TLS on connect; the client asks for it with SSLRequest first
+                bool tlsAllowed = await NegotiatePostgresSslAsync(
+                    networkStream,
+                    GetPostgresSslMode(info),
+                    result,
+                    handshakeTimeoutCts.Token).ConfigureAwait(false);
+
+                if (!tlsAllowed)
+                {
+                    return result;
+                }
+            }
+
             await sslStream.AuthenticateAsClientAsync(
                 sslOptions,
                 handshakeTimeoutCts.Token).ConfigureAwait(false);
+
+            result.HandshakeCompleted = true;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -230,31 +358,13 @@ internal sealed class TlsInspector : IDiagnosticCheck
         }
 
         // Check for SSL policy errors from validation callback
-        if (_sslPolicyErrors.HasValue && _sslPolicyErrors.Value != SslPolicyErrors.None)
+        if (sslPolicyErrors.HasValue && sslPolicyErrors.Value != SslPolicyErrors.None)
         {
-            result.Warnings.Add($"Certificate validation issues detected: {_sslPolicyErrors}");
+            result.Warnings.Add($"Certificate validation issues detected: {sslPolicyErrors}");
         }
 
         return result;
     }
-
-    private bool ValidateServerCertificate(
-        object sender,
-        X509Certificate? certificate,
-        X509Chain? chain,
-        SslPolicyErrors sslPolicyErrors)
-    {
-        // This callback is called during the TLS handshake
-        // We'll validate in the InspectTlsAsync method after handshake completes
-        // Store any policy errors for later inspection
-        if (sslPolicyErrors != SslPolicyErrors.None)
-        {
-            _sslPolicyErrors = sslPolicyErrors;
-        }
-        return true; // Allow handshake to proceed, we'll validate after
-    }
-
-    private SslPolicyErrors? _sslPolicyErrors;
 
     private void ValidateCertificate(
         X509Certificate2 cert,
@@ -371,6 +481,7 @@ internal sealed class TlsInspector : IDiagnosticCheck
     {
         public string Message { get; set; } = string.Empty;
         public string Details { get; set; } = string.Empty;
+        public bool HandshakeCompleted { get; set; }
         public List<string> Warnings { get; } = new();
         public List<string> Errors { get; } = new();
     }

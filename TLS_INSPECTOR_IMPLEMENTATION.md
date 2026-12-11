@@ -71,10 +71,26 @@ Implemented a TLS handshake inspector diagnostic check for conn-string-doctor th
 
 ### Provider Support
 - Skips TLS inspection for SQLite (file-based, no TLS needed)
-- Supports SQL Server (default port 1433)
-- Supports PostgreSQL (default port 5432)
-- Supports MySQL (default port 3306)
+- Default ports: SQL Server 1433, PostgreSQL 5432, MySQL 3306 (`Port` overrides)
 - Falls back to port detection based on provider type
+- Per-provider negotiation is described below
+
+### Per-Provider Behaviour
+
+| Provider | Negotiation | Outcome |
+|----------|-------------|---------|
+| SQLite | none | Info: file-based, TLS not applicable |
+| PostgreSQL, `SSL Mode=Disable` | none, no connection | Info: `TLS disabled by SSL Mode (Disable); TLS inspection skipped.` |
+| PostgreSQL, other `SSL Mode` | SSLRequest (8 bytes, code 80877103) and one-byte answer, then TLS | `S`: TLS handshake and certificate inspection. `N`: error `Server does not support TLS (SSLRequest answered 'N')`, or a warning when `SSL Mode` is `Allow`/`Prefer` (the default is `Prefer`). Any other byte: error. Closed connection or timeout: error. |
+| SQL Server, `Encrypt=Strict` | TLS handshake directly on connect (TDS 8.0) | Handshake and certificate inspection, errors reported as errors |
+| SQL Server, otherwise | TLS inside TDS PRELOGIN, not implemented | Warning: in-protocol TLS negotiation is not implemented; the direct handshake did not complete (reason included). Recommends `Encrypt=Strict`. |
+| MySQL | TLS inside the protocol handshake (CLIENT_SSL), not implemented | Warning: in-protocol TLS negotiation is not implemented; the direct handshake did not complete (reason included). |
+
+Notes:
+- `Encrypt=false` gives a warning and skips TLS for every provider.
+- A direct handshake that succeeds for SQL Server or MySQL is still inspected and reported as usual.
+- Certificate policy errors are captured per inspection call, so reusing a `TlsInspector` instance does not carry over the previous run's findings.
+- Tests: `tests/TlsInspectorTests.cs` (loopback fake PostgreSQL server; self-signed certificate created in the test).
 
 ## Usage Examples
 
