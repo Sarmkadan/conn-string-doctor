@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data.Common;
+using System.Globalization;
 using System.Linq;
 
 namespace ConnStringDoctor;
@@ -106,51 +107,113 @@ public sealed class ConnectionStringConverter
         }
     }
 
-    private static readonly IReadOnlyDictionary<string, string> SqlServerToPostgres = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    /// <summary>
+    /// Connection string settings that are translated between SQL Server, PostgreSQL and MySQL by value, not by key name alone.
+    /// </summary>
+    private enum Setting
     {
-        ["Server"] = "Host",
-        ["Data Source"] = "Host",
-        ["Database"] = "Database",
-        ["Initial Catalog"] = "Database",
-        ["User ID"] = "Username",
-        ["User"] = "Username",
-        ["Password"] = "Password",
-        ["Port"] = "Port",
-        ["Encrypt"] = "SSL Mode",
-        ["Trust Server Certificate"] = "SSL Mode"
+        Host,
+        Port,
+        Database,
+        Username,
+        Password,
+        ConnectTimeout,
+        MaxPoolSize,
+        MinPoolSize,
+        ApplicationName
+    }
+
+    private enum Dialect
+    {
+        SqlServer,
+        Postgres,
+        MySql
+    }
+
+    /// <summary>
+    /// The TLS intent shared by all dialects. Each dialect spells these values differently.
+    /// </summary>
+    private enum TlsMode
+    {
+        Disabled,
+        Preferred,
+        Required,
+        VerifyCA,
+        VerifyFull
+    }
+
+    /// <summary>
+    /// Source key spellings (case-insensitive) for each setting. Shared by all dialects, so an alias such as
+    /// <c>Pwd</c> or <c>Connection Timeout</c> is resolved whichever provider the string came from.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, Setting> SettingAliases = new Dictionary<string, Setting>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Server"] = Setting.Host,
+        ["Data Source"] = Setting.Host,
+        ["Host"] = Setting.Host,
+        ["Address"] = Setting.Host,
+        ["Addr"] = Setting.Host,
+        ["Port"] = Setting.Port,
+        ["Database"] = Setting.Database,
+        ["Initial Catalog"] = Setting.Database,
+        ["User ID"] = Setting.Username,
+        ["User"] = Setting.Username,
+        ["User Name"] = Setting.Username,
+        ["Username"] = Setting.Username,
+        ["Uid"] = Setting.Username,
+        ["Password"] = Setting.Password,
+        ["Pwd"] = Setting.Password,
+        ["Connect Timeout"] = Setting.ConnectTimeout,
+        ["Connection Timeout"] = Setting.ConnectTimeout,
+        ["Timeout"] = Setting.ConnectTimeout,
+        ["Max Pool Size"] = Setting.MaxPoolSize,
+        ["Maximum Pool Size"] = Setting.MaxPoolSize,
+        ["Min Pool Size"] = Setting.MinPoolSize,
+        ["Minimum Pool Size"] = Setting.MinPoolSize,
+        ["Application Name"] = Setting.ApplicationName
     };
 
-    private static readonly IReadOnlyDictionary<string, string> PostgresToSqlServer = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    /// <summary>
+    /// The key each setting is written under, per target dialect. SQL Server has no port keyword, so its port is
+    /// joined into the server value instead.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<Dialect, IReadOnlyDictionary<Setting, string>> TargetKeys = new Dictionary<Dialect, IReadOnlyDictionary<Setting, string>>
     {
-        ["Host"] = "Server",
-        ["Database"] = "Database",
-        ["Username"] = "User ID",
-        ["Password"] = "Password",
-        ["Port"] = "Port",
-        ["SSL Mode"] = "Encrypt"
-    };
-
-    private static readonly IReadOnlyDictionary<string, string> SqlServerToMySql = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-    {
-        ["Server"] = "Server",
-        ["Data Source"] = "Server",
-        ["Database"] = "Database",
-        ["Initial Catalog"] = "Database",
-        ["User ID"] = "Uid",
-        ["User"] = "Uid",
-        ["Password"] = "Password",
-        ["Port"] = "Port",
-        ["Encrypt"] = "SslMode"
-    };
-
-    private static readonly IReadOnlyDictionary<string, string> MySqlToSqlServer = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-    {
-        ["Server"] = "Server",
-        ["Database"] = "Database",
-        ["Uid"] = "User ID",
-        ["Password"] = "Password",
-        ["Port"] = "Port",
-        ["SslMode"] = "Encrypt"
+        [Dialect.SqlServer] = new Dictionary<Setting, string>
+        {
+            [Setting.Host] = "Server",
+            [Setting.Database] = "Database",
+            [Setting.Username] = "User ID",
+            [Setting.Password] = "Password",
+            [Setting.ConnectTimeout] = "Connect Timeout",
+            [Setting.MaxPoolSize] = "Max Pool Size",
+            [Setting.MinPoolSize] = "Min Pool Size",
+            [Setting.ApplicationName] = "Application Name"
+        },
+        [Dialect.Postgres] = new Dictionary<Setting, string>
+        {
+            [Setting.Host] = "Host",
+            [Setting.Port] = "Port",
+            [Setting.Database] = "Database",
+            [Setting.Username] = "Username",
+            [Setting.Password] = "Password",
+            [Setting.ConnectTimeout] = "Timeout",
+            [Setting.MaxPoolSize] = "Maximum Pool Size",
+            [Setting.MinPoolSize] = "Minimum Pool Size",
+            [Setting.ApplicationName] = "Application Name"
+        },
+        [Dialect.MySql] = new Dictionary<Setting, string>
+        {
+            [Setting.Host] = "Server",
+            [Setting.Port] = "Port",
+            [Setting.Database] = "Database",
+            [Setting.Username] = "Uid",
+            [Setting.Password] = "Password",
+            [Setting.ConnectTimeout] = "Connect Timeout",
+            [Setting.MaxPoolSize] = "Maximum Pool Size",
+            [Setting.MinPoolSize] = "Minimum Pool Size",
+            [Setting.ApplicationName] = "Application Name"
+        }
     };
 
     private static readonly IReadOnlyDictionary<string, string> SqliteToGeneric = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -184,8 +247,14 @@ public sealed class ConnectionStringConverter
 
         var target = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-        // Same provider: pass everything through unchanged.
-        if (string.Equals(source.Provider?.Trim(), targetProvider.Trim(), StringComparison.OrdinalIgnoreCase))
+        var sourceProvider = (source.Provider ?? string.Empty).Trim();
+        var targetName = targetProvider.Trim();
+        var sourceDialect = DialectOf(sourceProvider);
+        var targetDialect = DialectOf(targetName);
+
+        // Same provider or same dialect (e.g. "sqlserver" and "mssql"): pass everything through unchanged.
+        if (string.Equals(sourceProvider, targetName, StringComparison.OrdinalIgnoreCase) ||
+            (sourceDialect is not null && sourceDialect == targetDialect))
         {
             foreach (var kvp in source.OriginalParts)
             {
@@ -193,6 +262,11 @@ public sealed class ConnectionStringConverter
             }
 
             return new ConversionResult(BuildConnectionString(target), Array.Empty<string>(), Array.Empty<string>());
+        }
+
+        if (sourceDialect is Dialect fromDialect && targetDialect is Dialect toDialect)
+        {
+            return ConvertBetweenDialects(source, fromDialect, toDialect, targetName);
         }
 
         var unmappedKeys = new List<string>();
@@ -227,6 +301,309 @@ public sealed class ConnectionStringConverter
         );
     }
 
+    private static Dialect? DialectOf(string provider)
+    {
+        if (IsSqlServerProvider(provider))
+        {
+            return Dialect.SqlServer;
+        }
+
+        if (IsPostgresProvider(provider))
+        {
+            return Dialect.Postgres;
+        }
+
+        if (IsMySqlProvider(provider))
+        {
+            return Dialect.MySql;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Converts between two of the SQL dialects by value. Source keys are resolved through <see cref="SettingAliases"/>,
+    /// SQL Server host and port are split or re-joined as <c>host,port</c>, and TLS settings are translated through
+    /// <see cref="TlsMode"/>. Any translation that cannot be exact adds a warning to the result.
+    /// </summary>
+    private static ConversionResult ConvertBetweenDialects(ConnectionStringInfo source, Dialect fromDialect, Dialect toDialect, string targetProvider)
+    {
+        var unmappedKeys = new List<string>();
+        var warnings = new List<string>();
+
+        var parts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kvp in source.OriginalParts)
+        {
+            parts[kvp.Key] = (kvp.Value ?? string.Empty).Trim();
+        }
+
+        var settings = new Dictionary<Setting, string>();
+        var sourceKeys = new Dictionary<Setting, string>();
+        foreach (var (key, value) in parts)
+        {
+            if (IsTlsKey(fromDialect, key))
+            {
+                continue;
+            }
+
+            if (!SettingAliases.TryGetValue(key, out var setting))
+            {
+                unmappedKeys.Add(key);
+                warnings.Add($"Key '{key}' was not mapped to target provider '{targetProvider}'");
+                continue;
+            }
+
+            if (sourceKeys.TryGetValue(setting, out var earlierKey))
+            {
+                warnings.Add($"Keys '{earlierKey}' and '{key}' both set {setting}; using '{key}'.");
+            }
+
+            settings[setting] = value;
+            sourceKeys[setting] = key;
+        }
+
+        if (fromDialect == Dialect.SqlServer && settings.TryGetValue(Setting.Host, out var serverValue))
+        {
+            var host = ConnectionStringTokenizer.ExtractHostAndPort(serverValue, out var embeddedPort);
+            var instanceName = ConnectionStringTokenizer.ExtractInstanceName(serverValue);
+            if (instanceName is not null)
+            {
+                warnings.Add($"SQL Server instance '{instanceName}' has no equivalent in '{targetProvider}' and was dropped.");
+            }
+
+            if (embeddedPort is int serverPort)
+            {
+                var portText = serverPort.ToString(CultureInfo.InvariantCulture);
+                if (!settings.TryGetValue(Setting.Port, out var explicitPort))
+                {
+                    settings[Setting.Port] = portText;
+                }
+                else if (explicitPort != portText)
+                {
+                    warnings.Add($"Server port {portText} conflicts with Port={explicitPort}; using Port={explicitPort}.");
+                }
+            }
+
+            settings[Setting.Host] = host;
+        }
+
+        if (toDialect == Dialect.SqlServer && settings.TryGetValue(Setting.Port, out var portValue))
+        {
+            settings.Remove(Setting.Port);
+            if (!settings.TryGetValue(Setting.Host, out var hostValue))
+            {
+                warnings.Add("A port without a host cannot be expressed in SQL Server syntax and was dropped.");
+            }
+            else if (portValue.Length > 0)
+            {
+                settings[Setting.Host] = JoinSqlServerAddress(hostValue, portValue);
+            }
+        }
+
+        var targetKeys = TargetKeys[toDialect];
+        var target = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (setting, value) in settings)
+        {
+            if (targetKeys.TryGetValue(setting, out var targetKey))
+            {
+                target[targetKey] = value;
+            }
+        }
+
+        var tlsMode = ReadTls(fromDialect, parts, warnings);
+        if (tlsMode is TlsMode mode)
+        {
+            WriteTls(toDialect, mode, target, warnings);
+        }
+
+        return new ConversionResult(BuildConnectionString(target), unmappedKeys.AsReadOnly(), warnings.AsReadOnly());
+    }
+
+    /// <summary>
+    /// Formats a host and port as a SQL Server server value (<c>host,port</c>), bracketing IPv6 literals.
+    /// </summary>
+    private static string JoinSqlServerAddress(string host, string port)
+    {
+        var address = host.Contains(':') && !host.StartsWith('[') ? $"[{host}]" : host;
+        return $"{address},{port}";
+    }
+
+    private static bool IsTlsKey(Dialect dialect, string key)
+    {
+        return dialect switch
+        {
+            Dialect.SqlServer => IsAnyKey(key, "Encrypt", "Trust Server Certificate", "TrustServerCertificate"),
+            Dialect.Postgres => IsAnyKey(key, "SSL Mode", "SslMode"),
+            _ => IsAnyKey(key, "SslMode")
+        };
+    }
+
+    private static bool IsAnyKey(string key, params string[] names)
+    {
+        return names.Any(name => string.Equals(name, key, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static string? FirstValue(IReadOnlyDictionary<string, string> parts, params string[] keys)
+    {
+        foreach (var key in keys)
+        {
+            if (parts.TryGetValue(key, out var value))
+            {
+                return value;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsTruthy(string? value)
+    {
+        return value is not null && value.Trim().ToLowerInvariant() is "true" or "yes";
+    }
+
+    /// <summary>
+    /// Reads the TLS intent from the source. Returns <c>null</c> when the source states none or its value is not
+    /// recognised; an unrecognised value also adds a warning.
+    /// </summary>
+    private static TlsMode? ReadTls(Dialect dialect, IReadOnlyDictionary<string, string> parts, List<string> warnings)
+    {
+        if (dialect == Dialect.SqlServer)
+        {
+            return ReadSqlServerTls(parts, warnings);
+        }
+
+        var value = dialect == Dialect.Postgres
+            ? FirstValue(parts, "SSL Mode", "SslMode")
+            : FirstValue(parts, "SslMode");
+        if (value is null)
+        {
+            return null;
+        }
+
+        var lowered = value.ToLowerInvariant();
+        if (dialect == Dialect.Postgres && lowered == "allow")
+        {
+            warnings.Add("SSL Mode=Allow has no exact equivalent in the target; approximated as Preferred.");
+        }
+
+        var mode = (dialect, lowered) switch
+        {
+            (Dialect.Postgres, "disable") => TlsMode.Disabled,
+            (Dialect.Postgres, "allow") or (Dialect.Postgres, "prefer") => TlsMode.Preferred,
+            (Dialect.Postgres, "require") => TlsMode.Required,
+            (Dialect.Postgres, "verifyca") => TlsMode.VerifyCA,
+            (Dialect.Postgres, "verifyfull") => TlsMode.VerifyFull,
+            (Dialect.MySql, "none") => TlsMode.Disabled,
+            (Dialect.MySql, "preferred") => TlsMode.Preferred,
+            (Dialect.MySql, "required") => TlsMode.Required,
+            (Dialect.MySql, "verifyca") => TlsMode.VerifyCA,
+            (Dialect.MySql, "verifyfull") => TlsMode.VerifyFull,
+            _ => (TlsMode?)null
+        };
+
+        if (mode is null)
+        {
+            warnings.Add($"TLS value '{value}' is not recognised; TLS settings were not converted.");
+        }
+
+        return mode;
+    }
+
+    /// <summary>
+    /// Reads SQL Server <c>Encrypt</c> together with <c>Trust Server Certificate</c>. When only the trust flag is present,
+    /// <c>Encrypt</c> is taken as True, which is the default in Microsoft.Data.SqlClient.
+    /// </summary>
+    private static TlsMode? ReadSqlServerTls(IReadOnlyDictionary<string, string> parts, List<string> warnings)
+    {
+        var encrypt = FirstValue(parts, "Encrypt");
+        var trustValue = FirstValue(parts, "Trust Server Certificate", "TrustServerCertificate");
+        if (encrypt is null)
+        {
+            if (trustValue is null)
+            {
+                return null;
+            }
+
+            encrypt = "True";
+        }
+
+        var trust = IsTruthy(trustValue);
+        switch (encrypt.Trim().ToLowerInvariant())
+        {
+            case "true":
+            case "yes":
+            case "mandatory":
+                return trust ? TlsMode.Required : TlsMode.VerifyFull;
+            case "strict":
+                var strictMode = trust ? TlsMode.Required : TlsMode.VerifyFull;
+                warnings.Add($"Encrypt=Strict (TDS 8) has no equivalent in the target; approximated as {strictMode}.");
+                return strictMode;
+            case "optional":
+                return TlsMode.Preferred;
+            case "false":
+            case "no":
+                warnings.Add("Encrypt=False still encrypts the SQL Server login handshake, but the converted connection string does not use TLS.");
+                return TlsMode.Disabled;
+            default:
+                warnings.Add($"Encrypt value '{encrypt}' is not recognised; TLS settings were not converted.");
+                return null;
+        }
+    }
+
+    /// <summary>
+    /// Writes the TLS intent in the target dialect. SQL Server cannot express <c>VerifyCA</c>, so it is written as
+    /// full validation with a warning.
+    /// </summary>
+    private static void WriteTls(Dialect dialect, TlsMode mode, Dictionary<string, string> target, List<string> warnings)
+    {
+        switch (dialect)
+        {
+            case Dialect.SqlServer:
+                switch (mode)
+                {
+                    case TlsMode.Disabled:
+                        target["Encrypt"] = "False";
+                        break;
+                    case TlsMode.Preferred:
+                        target["Encrypt"] = "Optional";
+                        break;
+                    case TlsMode.Required:
+                        target["Encrypt"] = "True";
+                        target["Trust Server Certificate"] = "True";
+                        break;
+                    case TlsMode.VerifyCA:
+                        target["Encrypt"] = "True";
+                        warnings.Add("VerifyCA has no exact SQL Server equivalent; the converted connection string also validates the host name.");
+                        break;
+                    default:
+                        target["Encrypt"] = "True";
+                        break;
+                }
+
+                break;
+            case Dialect.Postgres:
+                target["SSL Mode"] = mode switch
+                {
+                    TlsMode.Disabled => "Disable",
+                    TlsMode.Preferred => "Prefer",
+                    TlsMode.Required => "Require",
+                    TlsMode.VerifyCA => "VerifyCA",
+                    _ => "VerifyFull"
+                };
+                break;
+            default:
+                target["SslMode"] = mode switch
+                {
+                    TlsMode.Disabled => "None",
+                    TlsMode.Preferred => "Preferred",
+                    TlsMode.Required => "Required",
+                    TlsMode.VerifyCA => "VerifyCA",
+                    _ => "VerifyFull"
+                };
+                break;
+        }
+    }
+
     private static IReadOnlyDictionary<string, string> GetMappings(string sourceProvider, string targetProvider)
     {
         sourceProvider = (sourceProvider ?? string.Empty).Trim();
@@ -235,26 +612,6 @@ public sealed class ConnectionStringConverter
         if (string.Equals(sourceProvider, targetProvider, StringComparison.OrdinalIgnoreCase))
         {
             return new Dictionary<string, string>();
-        }
-
-        if (IsSqlServerProvider(sourceProvider) && IsPostgresProvider(targetProvider))
-        {
-            return SqlServerToPostgres;
-        }
-
-        if (IsPostgresProvider(sourceProvider) && IsSqlServerProvider(targetProvider))
-        {
-            return PostgresToSqlServer;
-        }
-
-        if (IsSqlServerProvider(sourceProvider) && IsMySqlProvider(targetProvider))
-        {
-            return SqlServerToMySql;
-        }
-
-        if (IsMySqlProvider(sourceProvider) && IsSqlServerProvider(targetProvider))
-        {
-            return MySqlToSqlServer;
         }
 
         if (IsSqliteProvider(sourceProvider) && IsGenericProvider(targetProvider))

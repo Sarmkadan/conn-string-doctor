@@ -27,7 +27,7 @@ public class ConvertCommandRunnerTests
         var stderr = new StringWriter();
 
         var exitCode = ConvertCommandRunner.Run(
-            "Server=db.local;Database=orders;Application Name=orders-api",
+            "Server=db.local;Database=orders;Failover Partner=standby.local",
             "postgres",
             null,
             false,
@@ -38,7 +38,7 @@ public class ConvertCommandRunnerTests
         Assert.Equal(1, exitCode);
         Assert.Contains("Host=db.local", stdout.ToString());
         Assert.Contains("warning: ", stderr.ToString());
-        Assert.Contains("application name", stderr.ToString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("failover partner", stderr.ToString(), StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
